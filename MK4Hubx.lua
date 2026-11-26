@@ -27,10 +27,12 @@
    Execucao:
      loadstring(game:HttpGet("SEU_LINK_AQUI"))()
 
-   Mobile: clique de mouse (VirtualUser/mouse1click/LP:GetMouse) e coisa de
-     PC. No celular o golpe sai pela ativacao da arma (tool:Activate), que
-     e o mesmo caminho do botao de ataque da tela, + CombatFramework, com
-     os remotes como reserva. O hub detecta a plataforma sozinho.
+   Golpe: um metodo por plataforma, sem empilhar caminhos. PC = clique real
+     (VirtualUser:ClickButton1); celular = ativacao da arma (tool:Activate),
+     que e o mesmo que o botao de ataque da tela dispara. O hub detecta a
+     plataforma sozinho, e o menu Combate permite escolher outro metodo a
+     mao (CombatFramework, CommF, Tool:Activate). O F9 mostra qual caminho
+     disparou e quanta vida o NPC perdeu em cada golpe.
 =====================================================================
 ]]
 
@@ -183,6 +185,23 @@ local Config = {
 local currentTween = nil
 local busyAction = false
 local warnedNoWeapon = false
+
+-- Contadores de diagnostico (visiveis em Utilitarios > Estado do hub).
+-- Fica aqui em cima porque o caminho de ataque (secao 3.5) usa o dbg.
+local dbg = {
+	m1 = 0,
+	hits = 0,
+	swings = 0,
+	lastHit = 0,
+	reason = "",
+	clicks = 0,
+	antiKill = "parado",
+	lastPath = "",
+	swingErr = "",
+	damage = 0,
+	lastDamage = 0,
+	dmgHits = 0,
+}
 
 --=====================================================================
 -- 3. HELPERS
@@ -625,97 +644,87 @@ end
 -- so declaramos pra poder usar no executeAttack
 local swingReal
 
--- Clique do jogo no PC: ClickButton1 e o que os hubs de Blox Fruits usam
--- (Button1Down/Up puro costuma nao passar pelo input do CombatFramework).
--- No celular nao tem clique de mouse: o toque no botao de ataque ativa a
--- arma, entao o "clique" do mobile e tool:Activate().
-local function touchClick()
-	local tool = getWeapon()
+-- =====================================================================
+-- GOLPE: UM metodo por plataforma, sem camadas empilhadas.
+--   PC      -> clique real na tela (VirtualUser:ClickButton1), que e de
+--              onde o M1 do Blox nasce quando se joga no computador.
+--   Celular -> tool:Activate(), que e exatamente o que o botao de ataque
+--              da tela dispara. Clique de mouse nao existe no mobile.
+-- Se o metodo da plataforma falhar, o F9 diz o erro e o menu Combate deixa
+-- voce escolher outro de proposito. Nada de disparar tres caminhos juntos.
+-- =====================================================================
+local function swingPlatform()
+	local tool = equippedMelee() or ensureWeapon(true)
 	if not tool then
+		dbg.swingErr = "sem arma equipada"
+		if not warnedNoWeapon then
+			warnedNoWeapon = true
+			notify("MK4 Hubx", "Equipe uma arma/fruta (ou ligue Auto Equip).", "alert-triangle", 6)
+		end
 		return false
 	end
-	return (pcall(function()
-		tool:Activate()
-	end))
-end
-
-local function virtualClick()
 	if IS_TOUCH then
-		return touchClick()
+		local ok = pcall(function()
+			tool:Activate()
+		end)
+		dbg.lastPath = "celular: tool:Activate"
+		dbg.swingErr = ok and "" or "tool:Activate falhou"
+		return ok
 	end
 	local ok = pcall(function()
 		VirtualUser:CaptureController()
 		VirtualUser:ClickButton1(Vector2.new(0, 0))
 	end)
-	if ok then
-		return
-	end
-	local camera = Workspace.CurrentCamera
-	ok = pcall(function()
-		VirtualUser:CaptureController()
-		if camera then
-			VirtualUser:Button1Down(Vector2.new(0, 0), camera.CFrame)
-			VirtualUser:Button1Up(Vector2.new(0, 0), camera.CFrame)
-		else
-			VirtualUser:Button1Down(Vector2.new(0, 0))
-			VirtualUser:Button1Up(Vector2.new(0, 0))
-		end
-	end)
-	if not ok then
-		pcall(function()
-			mouse1click()
-		end)
-	end
+	dbg.lastPath = "pc: VirtualUser:ClickButton1"
+	dbg.swingErr = ok and "" or "clique do PC falhou"
+	return ok
 end
 
+-- Dispara UM golpe com o metodo escolhido no menu Combate.
+-- "Auto (todos)" = o metodo unico da plataforma (acima).
 local function executeAttack(method, position)
 	ensureWeapon()
 	boostCombat()
 	if position then
 		facePosition(position)
+		faceCamera(position)
 	end
-	local label = method or Config.Farm.AttackMethod
+	local label = method or Config.Farm.AttackMethod or "Auto (todos)"
+	local ok
 	if label == "CombatFramework" then
-		if swingReal then
-			swingReal()
+		ok = swingReal ~= nil and swingReal() or false
+		if not ok and dbg.swingErr == "" then
+			dbg.swingErr = "CombatFramework indisponivel"
 		end
 	elseif label == "CommF Attack" then
+		ok = REMOTES.CommF ~= nil
 		invoke("Attack")
+		dbg.lastPath = "manual: CommF Attack"
+		dbg.swingErr = ok and "" or "remote CommF ausente"
 	elseif label == "Tool:Activate" then
-		local tool = getWeapon()
+		local tool = equippedMelee() or ensureWeapon(true)
 		if tool then
-			pcall(function()
+			ok = pcall(function()
 				tool:Activate()
 			end)
-		end
-	elseif label == "ClickButton1" then
-		virtualClick()
-	elseif label == "Mouse1click" then
-		if mouse1click then
-			pcall(mouse1click)
+			dbg.lastPath = "manual: tool:Activate"
+			dbg.swingErr = ok and "" or "tool:Activate falhou"
 		else
-			virtualClick()
+			dbg.swingErr = "sem arma equipada"
+		end
+	elseif label == "ClickButton1" or label == "Mouse1click" then
+		if IS_TOUCH then
+			dbg.swingErr = "clique de mouse nao existe no celular"
+		else
+			ok = swingPlatform()
 		end
 	else
-		-- Auto: o caminho do jogo primeiro (o CombatFramework e quem manda o
-		-- pacote de dano real); input/remotes ficam de reforco.
-		local swung = swingReal and swingReal()
-		local tool = getWeapon()
-		if tool then
-			pcall(function()
-				tool:Activate()
-			end)
-		elseif not warnedNoWeapon then
-			warnedNoWeapon = true
-			notify("MK4 Hubx", "Equipe uma arma/fruta (ou ligue Auto Equip).", "alert-triangle", 6)
-		end
-		if not swung then
-			virtualClick()
-		end
-		if (os.clock() % 1) < 0.25 then
-			invoke("Attack")
-		end
+		ok = swingPlatform()
 	end
+	if ok then
+		dbg.swings = dbg.swings + 1
+	end
+	return ok and true or false
 end
 
 local function attack(position)
@@ -1144,8 +1153,6 @@ end
 --=====================================================================
 -- 5. COMBATE (M1 REAL)
 --=====================================================================
--- Contadores de diagnostico (visiveis em Utilitarios > Estado do hub)
-local dbg = { m1 = 0, hits = 0, swings = 0, lastHit = 0, reason = "", clicks = 0, antiKill = "parado", lastPath = "", swingErr = "" }
 
 --=====================================================================
 -- 5.0 M1 REAL DO JOGO (dados reais do MK4Dump)
@@ -1164,7 +1171,6 @@ local mouseTarget = nil
 local mouseHookOk = nil
 local hitHookOk = nil
 local warnedMouseHook = false
-local comboIndex = 0
 
 local function setMouseTarget(part)
 	mouseTarget = part
@@ -1257,7 +1263,6 @@ swingReal = function()
 		end)
 	end
 	if ok then
-		dbg.swings = dbg.swings + 1
 		dbg.lastPath = "CombatFramework"
 		dbg.swingErr = ""
 	else
@@ -1308,50 +1313,20 @@ local function installHitHook()
 	return ok
 end
 
--- Golpe real em um NPC: aponta o mouse, vira o personagem e chama o ataque
--- do CombatFramework (com input/remotes de reserva).
+-- Golpe unico em um NPC: mira, gira o personagem (e a camera no celular)
+-- e dispara o metodo da plataforma. Usado pelo teste de dano do F9.
 local function m1Attack(mob)
-	local hrp = getHRP()
-	if not hrp or not mob or not mob.Model.Parent or mob.Humanoid.Health <= 0 then
-		return false
-	end
-	local tool = equippedMelee() or ensureWeapon(true)
-	if not tool then
-		dbg.reason = "sem melee"
+	if not mob or not mob.Model.Parent or mob.Humanoid.Health <= 0 then
 		return false
 	end
 	local part = mob.Model:FindFirstChild("Head") or mob.Root
-	setMouseTarget(part)
-	-- o hitbox do M1 nasce na frente do personagem: virar e obrigatorio
-	facePosition(part.Position)
-	boostCombat()
-	dbg.m1 = dbg.m1 + 1
-	if IS_TOUCH then
-		-- celular: ativar a arma e o proprio botao de ataque da tela
+	if part then
+		setMouseTarget(part)
+		facePosition(part.Position)
 		faceCamera(part.Position)
-		pcall(function()
-			tool:Activate()
-		end)
 	end
-	if swingReal() then
-		dbg.reason = "combatframework"
-		return true
-	end
-	-- Sem CombatFramework acessivel: caminho antigo (input + remotes)
-	comboIndex = (comboIndex % 4) + 1
-	fireOn(REMOTES.RegisterAttack, 0.5, comboIndex)
-	local remote = tool:FindFirstChild("RemoteEvent")
-	if remote then
-		fireOn(remote, true)
-		fireOn(remote, part.Position)
-		fireOn(remote, false)
-	end
-	pcall(function()
-		tool:Activate()
-	end)
-	virtualClick()
-	dbg.reason = "input"
-	return true
+	dbg.m1 = dbg.m1 + 1
+	return executeAttack(nil, part and part.Position or mob.Root.Position)
 end
 
 -- NPC vivo mais perto dentro de um raio
@@ -1372,47 +1347,75 @@ local function nearestLivingMob(limit)
 	return best
 end
 
--- Mede dano de verdade: bate 10x no NPC mais perto e compara o HP.
--- Imprime tambem os hits que o cliente mandou (prova de que o pacote saiu).
+-- TESTE DE GOLPE (F9): dispara 8 vezes o metodo atual no NPC mais perto e
+-- mostra, golpe por golpe, qual caminho disparou e quanta vida o NPC perdeu.
+-- E o teste que responde "funciona no meu celular?" sem adivinhacao.
 local function damageProbe()
 	installMouseHook()
 	installHitHook()
 	local mob = nearestLivingMob(Config.Farm.HitboxMagnitude or 60) or nearestMob(Config.Farm.Radius)
 	if not mob then
-		notify("Motor de dano", "Nenhum NPC vivo por perto. Va ate um mob e teste de novo.", "alert-triangle", 7)
+		notify("Golpe", "Nenhum NPC vivo por perto. Va ate um mob e teste de novo.", "alert-triangle", 7)
 		return false
 	end
 	local tool = equippedMelee() or ensureWeapon(true)
-	local controller = getCombatController()
-	local before = mob.Humanoid.Health
-	local hitsBefore, swingsBefore = dbg.hits, dbg.swings
-	for _ = 1, 10 do
+	local part = mob.Model:FindFirstChild("Head") or mob.Root
+	local label = Config.Farm.AttackMethod or "Auto (todos)"
+	local hpStart = mob.Humanoid.Health
+	local total, comDano = 0, 0
+	print("[MK4 Hubx] ---- teste de golpe ----")
+	print(("[MK4 Hubx] dispositivo: %s | metodo: %s | arma: %s"):format(
+		IS_TOUCH and "celular (toque)" or "PC (mouse)",
+		label,
+		tool and tool.Name or "NENHUMA"
+	))
+	for i = 1, 8 do
 		if not mob.Model.Parent or mob.Humanoid.Health <= 0 then
+			print("[MK4 Hubx] NPC morreu no meio do teste (bom sinal).")
 			break
 		end
-		m1Attack(mob)
-		task.wait(0.12)
+		local before = mob.Humanoid.Health
+		executeAttack(nil, part and part.Position or mob.Root.Position)
+		dbg.m1 = dbg.m1 + 1
+		task.wait(0.2)
+		local after = before
+		pcall(function()
+			after = mob.Humanoid.Health
+		end)
+		local lost = math.max(0, before - after)
+		total = total + lost
+		if lost > 0 then
+			comDano = comDano + 1
+			dbg.dmgHits = dbg.dmgHits + 1
+		end
+		dbg.damage = dbg.damage + lost
+		dbg.lastDamage = lost
+		print(("[MK4 Hubx] golpe %d -> caminho: %s | %s -%.0f vida%s"):format(
+			i,
+			dbg.lastPath ~= "" and dbg.lastPath or label,
+			mob.Name,
+			lost,
+			dbg.swingErr ~= "" and (" | erro: " .. dbg.swingErr) or ""
+		))
 	end
-	task.wait(0.35)
-	local after = before
 	pcall(function()
-		after = mob.Humanoid.Health
+		if mob.Humanoid.Health > 0 then
+			print(("[MK4 Hubx] NPC %s: %.0f -> %.0f (dano total %.0f)"):format(mob.Name, hpStart, mob.Humanoid.Health, total))
+		end
 	end)
-	local dealt = math.max(0, before - after)
-	print(("[MK4 Hubx] NPC %s: %.0f -> %.0f (dano %.0f)"):format(mob.Name, before, after, dealt))
-	print(("[MK4 Hubx] golpes: %d | hits que o cliente mandou: %d"):format(dbg.swings - swingsBefore, dbg.hits - hitsBefore))
-	print(("[MK4 Hubx] melee: %s | CombatFramework: %s | mouse hook: %s"):format(
-		tool and tool.Name or "NENHUMA",
-		controller and "OK" or "NAO ACHADO",
-		tostring(mouseHookOk)
+	print(("[MK4 Hubx] resultado: %s | golpes com dano %d/8 | dano total %.0f | hits do cliente %d"):format(
+		total > 0 and "FUNCIONOU" or "NAO TIROU VIDA",
+		comDano,
+		total,
+		dbg.hits
 	))
 	notify(
-		"Motor de dano",
-		("%s: %s (dano %.0f, hits %d)"):format(mob.Name, dealt > 0 and "FUNCIONOU" or "nao tirou vida", dealt, dbg.hits - hitsBefore),
-		dealt > 0 and "check" or "alert-triangle",
+		"Golpe",
+		("%s (%s, dano %.0f)"):format(total > 0 and "Funcionou" or "Nao tirou vida", mob.Name, total),
+		total > 0 and "check" or "alert-triangle",
 		10
 	)
-	return dealt > 0
+	return total > 0
 end
 
 -- Fluxo do farm (confirmado in-game e igual aos scripts que funcionam
@@ -1545,64 +1548,56 @@ local function glideToPosition(goal, speed)
 	return false
 end
 
--- Golpe por CLIQUE: cada volta mira a cabeca do NPC, vira o personagem
--- pra ela e clica na tela (VirtualUser:ClickButton1), que e o caminho que
--- faz o M1 do Blox nascer no servidor. Tool:Activate e o
--- controller:attack() entram so como reforco do mesmo clique, pra nenhum
--- executor ficar sem bater. O loop do farm chama isso sem parar ate o mob
--- morrer.
+-- Dano por golpe no loop: fecha o golpe anterior (vida do NPC agora x a
+-- vida anotada no golpe passado) e abre o proximo. Sem espera nenhuma, so
+-- anota, entao nao atrasa o ataque. E o que alimenta o F9.
+local pendingSwingHum = nil
+local pendingSwingHP = 0
+
+local function accountSwing(target)
+	if pendingSwingHum then
+		local ok, hp = pcall(function()
+			return pendingSwingHum.Health
+		end)
+		if ok and type(hp) == "number" then
+			local lost = math.max(0, pendingSwingHP - hp)
+			dbg.lastDamage = lost
+			if lost > 0 then
+				dbg.damage = dbg.damage + lost
+				dbg.dmgHits = dbg.dmgHits + 1
+			end
+		end
+	end
+	pendingSwingHum = target and target.Humanoid or nil
+	pendingSwingHP = 0
+	if pendingSwingHum then
+		local ok, hp = pcall(function()
+			return pendingSwingHum.Health
+		end)
+		if ok and type(hp) == "number" then
+			pendingSwingHP = hp
+		end
+	end
+end
+
+-- Golpe do loop: mira a cabeca do NPC, gira o personagem (e a camera no
+-- celular) e dispara o metodo unico da plataforma. Uma camada so.
 local function clickAttack(target)
 	local part = target and target.Model and (target.Model:FindFirstChild("Head") or target.Root)
+	local position = part and part.Position or nil
 	if part then
 		setMouseTarget(part)
 		-- o hitbox do M1 nasce na frente do personagem: virar e obrigatorio
-		facePosition(part.Position)
+		facePosition(position)
+		faceCamera(position)
 	end
 	dbg.clicks = dbg.clicks + 1
-	local tool
-	if IS_TOUCH then
-		-- 1) Celular: nao tem mouse. O "clique" daqui e a ativacao da arma,
-		--    que e o mesmo caminho do botao de ataque da tela do jogo.
-		faceCamera(part and part.Position or nil)
-		tool = equippedMelee() or ensureWeapon(true)
-		if tool then
-			pcall(function()
-				tool:Activate()
-			end)
-		end
-	else
-		-- 1) PC: clique de verdade (VirtualUser:ClickButton1)
-		virtualClick()
-	end
-	-- 2) o MESMO golpe pelo CombatFramework do cliente (igual no PC e no
-	--    celular). Sem isso o clique pode nao virar dano e o personagem
-	--    fica em cima do NPC sem bater.
-	local swung = swingReal()
-	if not swung then
-		-- 3) caminho de reserva (input + remotes do proprio dump): e o que
-		--    funciona quando o executor nao deixa chegar no CombatFramework
-		--    (o mesmo caminho que ja batia antes do clique).
-		comboIndex = (comboIndex % 4) + 1
-		fireOn(REMOTES.RegisterAttack, 0.5, comboIndex)
-		tool = tool or equippedMelee() or ensureWeapon(true)
-		if tool then
-			local remote = tool:FindFirstChild("RemoteEvent")
-			if remote then
-				fireOn(remote, true)
-				if part then
-					fireOn(remote, part.Position)
-				end
-				fireOn(remote, false)
-			end
-			pcall(function()
-				tool:Activate()
-			end)
-		end
-		dbg.lastPath = (IS_TOUCH and "toque + remotes" or "clique + remotes")
-	end
-	boostCombat()
-	local input = IS_TOUCH and "toque" or "clique"
-	dbg.reason = swung and (input .. " + combatframework (loop)") or (input .. " (loop)")
+	dbg.m1 = dbg.m1 + 1
+	accountSwing(target)
+	local ok = executeAttack(nil, position)
+	dbg.reason = ok
+		and ("golpe ok: " .. (dbg.lastPath ~= "" and dbg.lastPath or tostring(Config.Farm.AttackMethod)))
+		or ("golpe falhou: " .. (dbg.swingErr ~= "" and dbg.swingErr or "sem detalhe"))
 end
 
 local function forceSwing(target)
@@ -1725,7 +1720,6 @@ local function farmTarget(target, keepGoing)
 	local hpBefore = mhum.Health
 	local hitsMark = dbg.hits
 	local lastProof = os.clock()
-	local triedFallback = false
 	local dealtAny = false
 	installHitHook()
 	installMouseHook()
@@ -1808,7 +1802,6 @@ local function farmTarget(target, keepGoing)
 			dealtAny = dealtAny or hpDown
 			hpBefore, hitsMark = hpNow, dbg.hits
 			lastProof = os.clock()
-			triedFallback = false
 			if not farmTune.lock then
 				farmTune.lock = offset
 				dbg.win = farmOffsetLabel(offset)
@@ -1837,17 +1830,8 @@ local function farmTarget(target, keepGoing)
 			print(("[MK4 Hubx] farm: %s sem dano (%.0f studs da cabeca, hits %d) -> %s"):format(
 				mob.Name, gap, dbg.hits, dbg.tune
 			))
-			if not triedFallback then
-				triedFallback = true
-				invoke("Attack", mob)
-				local tool = getWeapon()
-				if tool then
-					pcall(function()
-						tool:Activate()
-					end)
-				end
-				virtualClick()
-			end
+			-- Sem fallback empilhado: se o metodo escolhido nao tira vida, o
+			-- F9 mostra o erro e o menu Combate deixa voce trocar de metodo.
 		end
 	end
 	-- mob que nao tomou dano nenhum fica 20s de lado, senao o farm gruda
@@ -2924,8 +2908,8 @@ FarmTab:CreateButton({
 })
 
 FarmTab:CreateButton({
-	name = "Diagnostico do motor de dano",
-	description = "Bate 10x e mostra dano, hits reais e estado do CombatFramework",
+	name = "Testar golpe e dano (F9)",
+	description = "Dispara 8 golpes no NPC mais perto e mostra caminho + vida perdida",
 	callback = function()
 		task.spawn(function()
 			damageProbe()
@@ -3467,7 +3451,7 @@ UtilTab:CreateSection({ name = "MK4 Hubx | Blox Fruits Gen" })
 
 UtilTab:CreateText({
 	name = "MK4 Hubx | Blox Fruits Gen",
-	text = "Sem key. Interface Rayfield Gen 2 com tema vermelho/preto e icone proprio. O auto farm voa ate em cima da cabeca do NPC e bate clicando em loop (o clique faz o M1 real nascer no servidor; kill aura removida: o Blox tem anti-cheat pra ela). Anti Kill: com a vida abaixo do limite ele sobe e se afasta 20+ studs e espera 10s antes de voltar. Se o ponto errar, ele testa alturas e deslocamentos laterais sozinho, trava no que tira vida e mostra no F9 qual funcionou. Arte do icone: assets/mk4-icon.png no repositorio.",
+	text = "Sem key. Interface Rayfield Gen 2 com tema vermelho/preto e icone proprio. O auto farm voa ate em cima da cabeca do NPC e bate em loop: no PC por clique real, no celular pela ativacao da arma (mesmo caminho do botao de ataque da tela). Use 'Testar golpe e dano (F9)' pra ver qual caminho disparou e quanta vida o NPC perdeu. Kill aura removida: o Blox tem anti-cheat pra ela. Anti Kill: com a vida abaixo do limite ele sobe e se afasta 20+ studs e espera 10s antes de voltar. Se o ponto errar, ele testa alturas e deslocamentos laterais sozinho, trava no que tira vida e mostra no F9 qual funcionou. Arte do icone: assets/mk4-icon.png no repositorio.",
 })
 
 UtilTab:CreateSection({ name = "Debug / Remote Spy" })
@@ -3525,7 +3509,9 @@ UtilTab:CreateButton({
 		local tool = equippedMelee()
 		print("[MK4 Hubx] melee equipada:", tool and tool.Name or "NENHUMA (dano nao aplica)")
 		print("[MK4 Hubx] raio de busca:", Config.Farm.Radius, "| hitbox:", Config.Farm.HitboxMagnitude)
-		print("[MK4 Hubx] m1:", dbg.m1, "| golpes no CombatFramework:", dbg.swings, "| hits reais do cliente:", dbg.hits)
+		print("[MK4 Hubx] dispositivo:", IS_TOUCH and "celular (toque)" or "PC (mouse/teclado)", "| metodo escolhido:", Config.Farm.AttackMethod)
+		print("[MK4 Hubx] golpes enviados:", dbg.swings, "| golpes que tiraram vida:", dbg.dmgHits, "| hits do cliente:", dbg.hits)
+		print("[MK4 Hubx] dano no NPC: ultimo -", dbg.lastDamage or 0, "| total -", dbg.damage or 0)
 		print("[MK4 Hubx] farm -> alvo:", dbg.lastTarget or "nenhum")
 		print("[MK4 Hubx] voo:", dbg.fly or "?", "| auto-ajuste:", dbg.tune or "?")
 		print("[MK4 Hubx] ponto que tirou vida:", dbg.win or "nenhum ainda", "| travado:", farmTune.lock and "SIM" or "nao")
@@ -3533,7 +3519,6 @@ UtilTab:CreateButton({
 		print("[MK4 Hubx] cliques dados:", dbg.clicks, "| anti kill:", dbg.antiKill or "?", "(limite:", (Config.Farm.AntiKillPercent or 20) .. "%, distancia:", (Config.Farm.AntiKillDistance or 20) .. " studs, espera:", (Config.Farm.AntiKillCooldown or 10) .. "s)")
 		print("[MK4 Hubx] caminho do golpe:", dbg.lastPath ~= "" and dbg.lastPath or "nenhum", "| erro do golpe:", dbg.swingErr ~= "" and dbg.swingErr or "nenhum")
 		print("[MK4 Hubx] pontos testados:", (#TUNE_OFFSETS) .. " combinacoes de altura/frente/lado")
-		print("[MK4 Hubx] dispositivo:", IS_TOUCH and "celular (toque)" or "PC (mouse/teclado)")
 		print("[MK4 Hubx] mouse hook:", tostring(mouseHookOk), "| hit hook:", tostring(hitHookOk))
 		print("[MK4 Hubx] Bau:", Config.Chest.Enabled, "Frutas:", Config.Fruit.Enabled, "Roll:", Config.Roll.Enabled)
 		print("[MK4 Hubx] Beli:", getBeli())
