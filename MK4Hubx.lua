@@ -118,6 +118,11 @@ local Config = {
 		TeleportToMob = true,
 		-- Studs acima da cabeca do NPC onde o personagem flutua.
 		HoverHeight = 3,
+		-- Velocidade do voo ate o NPC (studs por segundo). O personagem
+		-- percorre o caminho flutuando; CFrame seco fazia ele "piscar".
+		FlySpeed = 150,
+		-- Segundos sem hits nem dano antes de testar outro ponto de ataque.
+		TuneAfter = 2.5,
 		-- tempo maximo batendo no mesmo mob antes de trocar de alvo
 		TargetTimeout = 25,
 		AutoQuest = false,
@@ -1225,9 +1230,9 @@ local function damageProbe()
 end
 
 -- Fluxo do farm (confirmado in-game e igual aos scripts que funcionam
--- hoje): o personagem FLUTUA em cima da cabeca do NPC e bate de la. A
--- posicao vai por CFrame (replicada pro servidor) e o golpe e o M1 real
--- do CombatFramework.
+-- hoje): o personagem FLUTUA ate o NPC, para em cima da cabeca dele e
+-- bate de la. A posicao vai por CFrame (o HRP e network owner, entao o
+-- servidor aceita) e o golpe e o M1 real do CombatFramework.
 local function mobTopPosition(mob)
 	if not mob or not mob.Model or not mob.Root then
 		return nil
@@ -1239,33 +1244,124 @@ local function mobTopPosition(mob)
 	return mob.Root.Position + Vector3.new(0, 3, 0)
 end
 
--- Flutua acima da cabeca: zera a velocidade (senao a gravity derruba) e
--- teleporta pro ponto. Chamado a cada golpe, entao tambem desfaz o
--- knockback que empurra o player pra fora do hitbox.
-local function hoverAboveMob(mob)
-	local hrp = getHRP()
+-- Pontos que o auto-ajuste testa, em ordem: primeiro em cima da cabeca e
+-- depois variacoes de altura e de deslocamento lateral. height sobe a
+-- partir da cabeca, side anda na frente/tras do NPC e right no eixo
+-- lateral dele.
+local TUNE_OFFSETS = {
+	{ height = 3.0, side = 0.0, right = 0.0 },
+	{ height = 1.5, side = 0.0, right = 0.0 },
+	{ height = 4.5, side = 0.0, right = 0.0 },
+	{ height = 2.0, side = 3.0, right = 0.0 },
+	{ height = 2.0, side = -3.0, right = 0.0 },
+	{ height = 2.0, side = 0.0, right = 3.0 },
+	{ height = 1.0, side = 2.0, right = 2.0 },
+	{ height = 0.5, side = 0.0, right = 0.0 },
+}
+
+-- lock = ponto que ja provou dano; enquanto existe, o farm nao troca mais
+-- de posicao. index = ponto sendo testado agora.
+local farmTune = { index = 1, lock = nil }
+dbg.fly = "parado"
+dbg.tune = "testando 1/" .. #TUNE_OFFSETS
+dbg.win = nil
+
+-- Eixos horizontais do NPC: frente (LookVector achatado) e lado.
+local function mobBasis(mob)
+	local root = mob and mob.Root
+	if not root then
+		return Vector3.new(0, 0, 1), Vector3.new(1, 0, 0)
+	end
+	local look = root.CFrame.LookVector
+	look = Vector3.new(look.X, 0, look.Z)
+	if look.Magnitude < 0.01 then
+		look = Vector3.new(0, 0, 1)
+	end
+	look = look.Unit
+	local right = look:Cross(Vector3.new(0, 1, 0))
+	if right.Magnitude < 0.01 then
+		right = Vector3.new(1, 0, 0)
+	end
+	return look, right.Unit
+end
+
+local function farmOffsetLabel(offset)
+	return ("altura %.1f, frente %.1f, lado %.1f"):format(offset.height, offset.side, offset.right)
+end
+
+local function currentFarmOffset()
+	if farmTune.lock then
+		return farmTune.lock
+	end
+	if farmTune.index == 1 then
+		-- o primeiro teste respeita o slider "Altura acima da cabeca"
+		return { height = Config.Farm.HoverHeight or 3, side = 0, right = 0 }
+	end
+	return TUNE_OFFSETS[farmTune.index] or TUNE_OFFSETS[1]
+end
+
+-- Ponto de pouso: cabeca do NPC + altura + deslocamento lateral.
+local function farmStandPosition(mob, offset)
 	local top = mobTopPosition(mob)
-	if not hrp or not top or not mob.Root.Parent then
+	if not top then
 		return nil
 	end
-	local distance = (hrp.Position - top).Magnitude
-	if not Config.Farm.TeleportToMob and distance > 12 then
-		-- toggle desligado: so bate se o NPC ja estiver colado
-		return distance
+	local look, right = mobBasis(mob)
+	return top + Vector3.new(0, offset.height or Config.Farm.HoverHeight or 3, 0)
+		+ look * (offset.side or 0) + right * (offset.right or 0)
+end
+
+-- Voo de verdade: anda poucos studs por frame com CFrame, mantendo a
+-- rotacao e a velocidade zerada. Teleporte seco (CFrame = ponto final)
+-- era o que fazia o personagem "piscar" pelo mapa; aqui ele percorre o
+-- caminho flutuando e para em cima do NPC.
+local function glideToPosition(goal, speed)
+	if not goal then
+		return false
 	end
-	local stand = top + Vector3.new(0, Config.Farm.HoverHeight or 3, 0)
-	pcall(function()
-		hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
-		hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
-		hrp.CFrame = CFrame.new(stand)
-	end)
-	return (hrp.Position - top).Magnitude
+	local deadline = os.clock() + 6
+	local last = os.clock() - 0.016
+	while os.clock() < deadline do
+		local char, hrp = getChar()
+		if not char or not hrp then
+			dbg.fly = "sem personagem"
+			return false
+		end
+		local delta = goal - hrp.Position
+		local distance = delta.Magnitude
+		if distance <= 0.75 then
+			pcall(function()
+				local rot = hrp.CFrame - hrp.CFrame.Position
+				hrp.CFrame = CFrame.new(goal) * rot
+				hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+				hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+			end)
+			dbg.fly = "flutuando"
+			return true
+		end
+		local now = os.clock()
+		local dt = math.clamp(now - last, 1 / 240, 0.1)
+		last = now
+		local step = math.min(distance, math.max(speed or 150, 20) * dt)
+		local nextPos = hrp.Position + delta.Unit * step
+		dbg.fly = ("voando %.0f studs"):format(distance)
+		pcall(function()
+			local rot = hrp.CFrame - hrp.CFrame.Position
+			hrp.CFrame = CFrame.new(nextPos) * rot
+			hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+			hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
+		end)
+		RunService.Heartbeat:Wait()
+	end
+	dbg.fly = "voo nao chegou"
+	return false
 end
 
 -- keepGoing: funcao que decide se o combate continua
--- Loop do farm: 1) cola no mob, 2) da o golpe real, 3) confere se a vida
--- caiu, 4) se o golpe nao registrou nada em ~1s, tenta os caminhos antigos
--- (CommF Attack, Tool:Activate, clique virtual) sem sair do lugar.
+-- Loop do farm: 1) voa/flutua ate em cima da cabeca do NPC, 2) da o golpe
+-- real, 3) confere se a vida caiu. Se os hits ficarem em 0 por alguns
+-- segundos, testa sozinho outras alturas/deslocamentos laterais ate achar
+-- o ponto que tira vida, trava nele e mostra no F9 qual funcionou.
 local function farmTarget(target, keepGoing)
 	if not target then
 		return
@@ -1280,12 +1376,12 @@ local function farmTarget(target, keepGoing)
 	end
 	local hpBefore = mhum.Health
 	local hitsMark = dbg.hits
-	local markTime = os.clock()
+	local lastProof = os.clock()
 	local triedFallback = false
-	local announced = false
 	local dealtAny = false
 	installHitHook()
 	installMouseHook()
+	dbg.lastTarget = mob.Name
 
 	while active() and mob.Parent and mhrp.Parent and mhum.Health > 0
 		and (os.clock() - started) < (Config.Farm.TargetTimeout or 25) do
@@ -1293,29 +1389,76 @@ local function farmTarget(target, keepGoing)
 			break
 		end
 		ensureWeapon(true)
-		-- 1) flutua em cima da cabeca: teleporta, deixa o servidor ver a
-		-- posicao nova (1 heartbeat) e reafirma o ponto pra nao cair.
-		local distance = hoverAboveMob(target)
-		RunService.Heartbeat:Wait()
-		hoverAboveMob(target)
-		-- 2) golpe real do CombatFramework, mirando a cabeca do NPC
-		m1Attack(target)
-		if Config.Farm.AutoBuso and (os.clock() - lastBuso) > 2 then
-			lastBuso = os.clock()
-			invoke("Buso")
+		local offset = currentFarmOffset()
+		local top = mobTopPosition(target)
+		local hrp = getHRP()
+		local gap = (top and hrp) and (hrp.Position - top).Magnitude or 0
+		local canAttack = true
+
+		-- 1) FLUTUA ate o ponto de ataque. O NPC anda, entao o destino e
+		-- recalculado e o personagem persegue o ponto em vez de piscar.
+		if Config.Farm.TeleportToMob then
+			local goal = farmStandPosition(target, offset)
+			if goal then
+				glideToPosition(goal, Config.Farm.FlySpeed)
+				goal = farmStandPosition(target, offset)
+				if goal then
+					glideToPosition(goal, Config.Farm.FlySpeed)
+				end
+			end
+		elseif gap > 12 then
+			-- toggle desligado: so bate se o NPC ja estiver colado
+			canAttack = false
 		end
-		dbg.lastTarget = mob.Name
+
+		-- 2) golpe real do CombatFramework, mirando a cabeca do NPC
+		if canAttack then
+			m1Attack(target)
+			if Config.Farm.AutoBuso and (os.clock() - lastBuso) > 2 then
+				lastBuso = os.clock()
+				invoke("Buso")
+			end
+		end
 
 		task.wait(Config.Farm.FastAttack and math.max(Config.Farm.AttackDelay, 0.05) or 0.45)
 
-		-- o HP do mob e a prova do dano; dbg.hits prova que o cliente mandou
+		-- 3) O HP do mob e a prova do dano; dbg.hits prova que o cliente
+		-- mandou o pacote. Qualquer um dos dois vale como "achou".
 		local hpNow = mhum.Health
-		if hpNow < hpBefore or dbg.hits > hitsMark then
-			dealtAny = (dealtAny or hpNow < hpBefore)
-			hpBefore, hitsMark, markTime = hpNow, dbg.hits, os.clock()
+		local hpDown = hpNow < hpBefore
+		if hpDown or dbg.hits > hitsMark then
+			dealtAny = dealtAny or hpDown
+			hpBefore, hitsMark = hpNow, dbg.hits
+			lastProof = os.clock()
 			triedFallback = false
-		elseif (os.clock() - markTime) > 1.2 then
-			markTime = os.clock()
+			if not farmTune.lock then
+				farmTune.lock = offset
+				dbg.win = farmOffsetLabel(offset)
+				dbg.tune = "travado: " .. dbg.win
+				print(("[MK4 Hubx] farm: %s tira vida -> ponto travado: %s (hits %d)"):format(
+					mob.Name, dbg.win, dbg.hits
+				))
+			end
+		elseif (os.clock() - lastProof) > (Config.Farm.TuneAfter or 2.5) then
+			-- 4) hits em 0: testa o proximo ponto (altura/deslocamento)
+			lastProof = os.clock()
+			if farmTune.lock then
+				print(("[MK4 Hubx] farm: ponto travado (%s) parou de tirar vida em %s - voltando a testar"):format(
+					farmOffsetLabel(farmTune.lock), mob.Name
+				))
+				farmTune.lock = nil
+				farmTune.index = 1
+			else
+				farmTune.index = (farmTune.index % #TUNE_OFFSETS) + 1
+			end
+			if farmTune.lock then
+				dbg.tune = "travado: " .. farmOffsetLabel(farmTune.lock)
+			else
+				dbg.tune = ("testando %d/%d: %s"):format(farmTune.index, #TUNE_OFFSETS, farmOffsetLabel(currentFarmOffset()))
+			end
+			print(("[MK4 Hubx] farm: %s sem dano (%.0f studs da cabeca, hits %d) -> %s"):format(
+				mob.Name, gap, dbg.hits, dbg.tune
+			))
 			if not triedFallback then
 				triedFallback = true
 				invoke("Attack", mob)
@@ -1326,12 +1469,6 @@ local function farmTarget(target, keepGoing)
 					end)
 				end
 				virtualClick()
-			end
-			if not announced then
-				announced = true
-				print(("[MK4 Hubx] farm: %s a %.0f studs sem dano (golpes %d, hits %d, melee %s)"):format(
-					mob.Name, distance or -1, dbg.swings, dbg.hits, (equippedMelee() and equippedMelee().Name or "NENHUMA")
-				))
 			end
 		end
 	end
@@ -2140,7 +2277,7 @@ FarmTab:CreateToggle({
 
 FarmTab:CreateToggle({
 	name = "Flutuar em cima do mob",
-	description = "Teleporta pra cima da cabeca do NPC (fluxo que funciona no Blox)",
+	description = "Voa/flutua ate em cima da cabeca do NPC (fluxo que funciona no Blox)",
 	flag = "HoverAbove",
 	value = true,
 	callback = function(state)
@@ -2894,7 +3031,7 @@ UtilTab:CreateSection({ name = "MK4 Hubx | Blox Fruits Gen" })
 
 UtilTab:CreateText({
 	name = "MK4 Hubx | Blox Fruits Gen",
-	text = "Sem key. Interface Rayfield Gen 2 com tema vermelho/preto e icone proprio. O auto farm flutua em cima da cabeca do NPC e bate com o M1 real do CombatFramework (kill aura removida: o Blox tem anti-cheat pra ela). Arte do icone: assets/mk4-icon.png no repositorio.",
+	text = "Sem key. Interface Rayfield Gen 2 com tema vermelho/preto e icone proprio. O auto farm voa ate em cima da cabeca do NPC e bate com o M1 real do CombatFramework (kill aura removida: o Blox tem anti-cheat pra ela). Se o ponto errar, ele testa alturas e deslocamentos laterais sozinho, trava no que tira vida e mostra no F9 qual funcionou. Arte do icone: assets/mk4-icon.png no repositorio.",
 })
 
 UtilTab:CreateSection({ name = "Debug / Remote Spy" })
@@ -2954,6 +3091,9 @@ UtilTab:CreateButton({
 		print("[MK4 Hubx] raio de busca:", Config.Farm.Radius, "| hitbox:", Config.Farm.HitboxMagnitude)
 		print("[MK4 Hubx] m1:", dbg.m1, "| golpes no CombatFramework:", dbg.swings, "| hits reais do cliente:", dbg.hits)
 		print("[MK4 Hubx] farm -> alvo:", dbg.lastTarget or "nenhum")
+		print("[MK4 Hubx] voo:", dbg.fly or "?", "| auto-ajuste:", dbg.tune or "?")
+		print("[MK4 Hubx] ponto que tirou vida:", dbg.win or "nenhum ainda", "| travado:", farmTune.lock and "SIM" or "nao")
+		print("[MK4 Hubx] pontos testados:", (#TUNE_OFFSETS) .. " combinacoes de altura/frente/lado")
 		print("[MK4 Hubx] mouse hook:", tostring(mouseHookOk), "| hit hook:", tostring(hitHookOk))
 		print("[MK4 Hubx] Bau:", Config.Chest.Enabled, "Frutas:", Config.Fruit.Enabled, "Roll:", Config.Roll.Enabled)
 		print("[MK4 Hubx] Beli:", getBeli())
