@@ -1239,7 +1239,9 @@ local function mobTopPosition(mob)
 	end
 	local head = mob.Model:FindFirstChild("Head")
 	if head and head:IsA("BasePart") then
-		return head.Position
+		-- topo da cabeca (nao o centro dela): com o centro o personagem
+		-- ficava na altura dos olhos do NPC, nao flutuando em cima
+		return head.Position + Vector3.new(0, head.Size.Y * 0.5, 0)
 	end
 	return mob.Root.Position + Vector3.new(0, 3, 0)
 end
@@ -1329,7 +1331,7 @@ local function glideToPosition(goal, speed)
 		end
 		local delta = goal - hrp.Position
 		local distance = delta.Magnitude
-		if distance <= 0.75 then
+		if distance <= 0.4 then
 			pcall(function()
 				local rot = hrp.CFrame - hrp.CFrame.Position
 				hrp.CFrame = CFrame.new(goal) * rot
@@ -1355,6 +1357,34 @@ local function glideToPosition(goal, speed)
 	end
 	dbg.fly = "voo nao chegou"
 	return false
+end
+
+-- Garante o golpe automatico: usa o M1 do CombatFramework (m1Attack) e, se
+-- o contador de golpes nao subir, cai pro caminho de input na mesma hora
+-- (clique virtual + Tool:Activate). Sem isso, executor onde o
+-- CombatFramework nao responde deixava o personagem em cima do NPC sem
+-- bater nenhuma vez.
+local function forceSwing(target)
+	local before = dbg.swings
+	m1Attack(target)
+	if dbg.swings == before then
+		virtualClick()
+		task.wait(0.03)
+		local tool = equippedMelee() or ensureWeapon(true)
+		if tool then
+			pcall(function()
+				tool:Activate()
+			end)
+		end
+		pcall(function()
+			local controller = getCombatController()
+			if controller then
+				controller:attack()
+			end
+		end)
+		dbg.reason = "input (CombatFramework nao respondeu)"
+	end
+	boostCombat()
 end
 
 -- keepGoing: funcao que decide se o combate continua
@@ -1393,6 +1423,7 @@ local function farmTarget(target, keepGoing)
 		local top = mobTopPosition(target)
 		local hrp = getHRP()
 		local gap = (top and hrp) and (hrp.Position - top).Magnitude or 0
+		dbg.gap = gap
 		local canAttack = true
 
 		-- 1) FLUTUA ate o ponto de ataque. O NPC anda, entao o destino e
@@ -1401,10 +1432,6 @@ local function farmTarget(target, keepGoing)
 			local goal = farmStandPosition(target, offset)
 			if goal then
 				glideToPosition(goal, Config.Farm.FlySpeed)
-				goal = farmStandPosition(target, offset)
-				if goal then
-					glideToPosition(goal, Config.Farm.FlySpeed)
-				end
 			end
 		elseif gap > 12 then
 			-- toggle desligado: so bate se o NPC ja estiver colado
@@ -1413,16 +1440,27 @@ local function farmTarget(target, keepGoing)
 
 		-- 2) golpe real do CombatFramework, mirando a cabeca do NPC
 		if canAttack then
-			m1Attack(target)
+			forceSwing(target)
 			if Config.Farm.AutoBuso and (os.clock() - lastBuso) > 2 then
 				lastBuso = os.clock()
 				invoke("Buso")
 			end
 		end
 
-		task.wait(Config.Farm.FastAttack and math.max(Config.Farm.AttackDelay, 0.05) or 0.45)
+		-- 3) espera o delay de ataque SEM largar a cabeca do NPC: se o mob
+		-- andar, o personagem refaz o destino e acompanha flutuando. Era
+		-- isso que deixava o corpo pra tras e o golpe nascendo longe dele.
+		local delay = Config.Farm.FastAttack and math.max(Config.Farm.AttackDelay, 0.05) or 0.45
+		local waitUntil = os.clock() + delay
+		while os.clock() < waitUntil and mob.Parent and mhum.Health > 0 do
+			local goal = farmStandPosition(target, currentFarmOffset())
+			if goal then
+				glideToPosition(goal, Config.Farm.FlySpeed)
+			end
+			RunService.Heartbeat:Wait()
+		end
 
-		-- 3) O HP do mob e a prova do dano; dbg.hits prova que o cliente
+		-- 4) O HP do mob e a prova do dano; dbg.hits prova que o cliente
 		-- mandou o pacote. Qualquer um dos dois vale como "achou".
 		local hpNow = mhum.Health
 		local hpDown = hpNow < hpBefore
@@ -1440,7 +1478,7 @@ local function farmTarget(target, keepGoing)
 				))
 			end
 		elseif (os.clock() - lastProof) > (Config.Farm.TuneAfter or 2.5) then
-			-- 4) hits em 0: testa o proximo ponto (altura/deslocamento)
+			-- 5) hits em 0: testa o proximo ponto (altura/deslocamento)
 			lastProof = os.clock()
 			if farmTune.lock then
 				print(("[MK4 Hubx] farm: ponto travado (%s) parou de tirar vida em %s - voltando a testar"):format(
@@ -3093,6 +3131,7 @@ UtilTab:CreateButton({
 		print("[MK4 Hubx] farm -> alvo:", dbg.lastTarget or "nenhum")
 		print("[MK4 Hubx] voo:", dbg.fly or "?", "| auto-ajuste:", dbg.tune or "?")
 		print("[MK4 Hubx] ponto que tirou vida:", dbg.win or "nenhum ainda", "| travado:", farmTune.lock and "SIM" or "nao")
+		print("[MK4 Hubx] ultimo golpe saiu por:", dbg.reason ~= "" and dbg.reason or "nenhum ainda", "| dist da cabeca:", dbg.gap and ("%.1f studs"):format(dbg.gap) or "?")
 		print("[MK4 Hubx] pontos testados:", (#TUNE_OFFSETS) .. " combinacoes de altura/frente/lado")
 		print("[MK4 Hubx] mouse hook:", tostring(mouseHookOk), "| hit hook:", tostring(hitHookOk))
 		print("[MK4 Hubx] Bau:", Config.Chest.Enabled, "Frutas:", Config.Fruit.Enabled, "Roll:", Config.Roll.Enabled)
