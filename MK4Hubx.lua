@@ -1,28 +1,16 @@
 --[[
 =====================================================================
-   MK4 HUBX v5  |  Blox Fruits  |  WindUI  |  Sem Key
+   MK4 HUBX | BLOX FRUITS GEN  |  Rayfield Gen 2  |  Sem Key
 ---------------------------------------------------------------------
-   Tema: vermelho / preto (WindUI:AddTheme)
+   Tema: vermelho / preto (tema customizado da Rayfield Gen 2)
    Tabs: Farm, Events, Bau, Frutas, Utilitarios
 
-   v8: auto farm corrigido de vez. O farm nao anda mais com tween no
-     HumanoidRootPart (o servidor nao aceita esse movimento e o personagem
-     nunca chegava no NPC). Agora ele COLA no mob (CFrame a 3 studs), bate
-     no loop, confere a vida do mob e, se o golpe nao registrou, tenta
-     CommF Attack / Tool:Activate / clique virtual. Icone do hub em
-     assets/mk4-icon.png (splash desenhada no script).
-   v7 (dados reais do MK4Dump + scripts abertos de 2026): o dano nao sai
-     mais por RE/RegisterHit. O cliente manda RE/RegisterAttack e um pacote
-     criptografado (ReplicatedStorage.Util.<id>) gerado pelo CombatFramework.
-     A kill aura/farm agora chamam o golpe do proprio jogo
-     (activeController:attack()) com o Mouse apontado pro NPC, e um hook
-     conta os hits reais pra voce ver no diagnostico se o dano saiu.
-   - MAGNET REMOVIDO. No lugar entrou a KILL AURA. v6 (dados reais do
-     MK4Dump): o jogo nao usa mais RE/RegisterHit pra dano de M1, quem
-     manda o hit e o proprio cliente (pacote criptografado). A aura
-     aponta o Mouse pro NPC, registra o golpe (RE/RegisterAttack 0.5 +
-     combo) e ativa a melee; o cliente manda o hit valido sozinho.
-     RE/RegisterHit continua como opcao (arma/estilo antigo).
+   v9: farm no fluxo dos scripts que funcionam hoje: o personagem
+     FLUTUA em cima da cabeca do NPC e bate de la (CFrame replicado +
+     M1 real do CombatFramework). Kill aura e RegisterHit forjado
+     sairam do script - o Blox Fruits tem anti-cheat pra aura e o dano
+     falso nao passa. Icone do hub em assets/mk4-icon.png (splash
+     desenhada no script).
    - Auto Quest real por nivel e por mar: tabela de quests com id, index,
      mob e posicao (StartQuest usa id + index, nao o nivel), do script Axonic.
    - Bau no padrao do jogo: Chest1/2/3 (Prata/Ouro/Diamante), so baús com
@@ -33,7 +21,6 @@
    Remotes usados:
      Remotes.CommF_ (StartQuest/Buso/Cousin/Attack)
      Remotes.CommE, Remotes.Chest, Remotes.Prompt, Remotes.Raids
-     Modules.Net["RE/RegisterAttack"], ["RE/RegisterHit"]
      Modules.Net["RE/SpinGacha"], ["RE/ShopNetwork"], ["RE/GachaNetworkRE"]
      Remotes.DoRejoin, Remotes.GetBestQuestNPC, Remotes.GetFruitData
 
@@ -43,14 +30,14 @@
 ]]
 
 --=====================================================================
--- 0. WINDUI
+-- 0. RAYFIELD GEN 2
 --=====================================================================
-local windOk, WindUI = pcall(function()
-	return loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
+local rayOk, Rayfield = pcall(function()
+	return loadstring(game:HttpGet("https://sirius.menu/gen2"))()
 end)
 
-if not windOk or not WindUI then
-	return warn("[MK4 Hubx] Falha ao carregar a WindUI: " .. tostring(WindUI))
+if not rayOk or not Rayfield then
+	return warn("[MK4 Hubx] Falha ao carregar a Rayfield Gen 2: " .. tostring(Rayfield))
 end
 
 --=====================================================================
@@ -96,22 +83,10 @@ local REMOTES = {
 	GachaNetwork = getRemote(ModulesNet, "RE/GachaNetworkRE"),
 	ShopNetwork = getRemote(ModulesNet, "RE/ShopNetwork"),
 	ReadPlayerData = getRemote(ModulesNet, "RF/ReadPlayerData"),
-	-- Registro de dano no servidor (kill aura sem se mover)
-	RegisterAttack = getRemote(ModulesNet, "RE/RegisterAttack")
-		or getRemote(ModulesNet, "RegisterAttack")
-		or getRemote(Remotes, "RegisterAttack"),
-	RegisterHit = getRemote(ModulesNet, "RE/RegisterHit")
-		or getRemote(ModulesNet, "RegisterHit")
-		or getRemote(Remotes, "RegisterHit"),
 }
 
 if not REMOTES.CommF then
-	WindUI:Notify({
-		Title = "MK4 Hubx",
-		Content = "Remotes do Blox Fruits nao encontrados. Execute dentro do jogo.",
-		Icon = "x",
-		Duration = 8,
-	})
+	warn("[MK4 Hubx] Remotes do Blox Fruits nao encontrados. Execute dentro do jogo.")
 	return
 end
 
@@ -135,21 +110,14 @@ local Config = {
 		AutoDetect = true,
 		Verified = false,
 		DetectTries = 0,
-		ServerHit = true,
-		KillAura = true,
-		AuraRadius = 250,
-		-- Distancia que o servidor aceita por hit (o Axonic usa 65).
-		-- Acima disso o RegisterHit e ignorado, por isso separamos.
-		AuraRange = 65,
-		-- Pega os NPCs fora do alcance levando o personagem ate eles
-		-- por um tick e voltando pro lugar depois.
-		AuraSweep = true,
-		AuraSweepMax = 6,
-		AuraAllParts = true,
-		-- Farm de verdade = colar no mob. Tween no HumanoidRootPart nao
-		-- replica movimento pro servidor, entao o personagem nunca chegava
-		-- no NPC e o M1 (que nasce na frente do personagem) nao acertava.
+		-- Farm no fluxo dos scripts que funcionam hoje: flutuar em cima da
+		-- cabeca do NPC. Andar/tween no HumanoidRootPart nao replica pro
+		-- servidor, entao o personagem nunca chegava no NPC. Aqui ele e
+		-- teleportado (CFrame replicado) pra cima da cabeca e fica
+		-- flutuando la batendo com o M1 real.
 		TeleportToMob = true,
+		-- Studs acima da cabeca do NPC onde o personagem flutua.
+		HoverHeight = 3,
 		-- tempo maximo batendo no mesmo mob antes de trocar de alvo
 		TargetTimeout = 25,
 		AutoQuest = false,
@@ -195,15 +163,21 @@ local warnedNoWeapon = false
 --=====================================================================
 -- 3. HELPERS
 --=====================================================================
+-- A janela da Rayfield so existe na secao 12; antes disso (warning de
+-- remote faltando, etc) a notificacao cai no console.
+RF_Window = nil
 local function notify(title, content, icon, duration)
-	pcall(function()
-		WindUI:Notify({
-			Title = title,
-			Content = content,
-			Icon = icon or "info",
-			Duration = duration or 5,
-		})
-	end)
+	if RF_Window then
+		pcall(function()
+			RF_Window:Notify({
+				title = title,
+				content = content,
+				duration = duration or 5,
+			})
+		end)
+	else
+		print(("[MK4 Hubx] %s: %s"):format(tostring(title), tostring(content)))
+	end
 end
 
 -- Invoke seguro em qualquer RemoteFunction
@@ -425,9 +399,9 @@ local function boostCombat()
 	end)
 end
 
--- Lista de estilos de luta do script Axonic. O servidor so aplica o dano
--- do RegisterHit quando existe uma melee/fighting style equipada; arma de
--- fogo, fruta ou nada equipado = hit ignorado (era o bug da aura).
+-- Lista de estilos de luta do script Axonic. O cliente so manda o pacote
+-- de dano do M1 com uma melee/fighting style equipada; arma de fogo,
+-- fruta ou nada equipado = golpe ignorado.
 local MELEE_STYLES = {
 	["combat"] = true, ["dark step"] = true, ["black leg"] = true,
 	["electric"] = true, ["water kung fu"] = true, ["dragon breath"] = true,
@@ -466,7 +440,7 @@ local function equippedMelee()
 end
 
 local lastEquipTry = 0
--- force = ignora o toggle (usado pelo RegisterHit, que precisa da melee)
+-- force = ignora o toggle (o farm precisa da melee equipada pra dar dano)
 local function ensureWeapon(force)
 	if not (Config.Farm.AutoEquip or force) then
 		return nil
@@ -512,9 +486,8 @@ local function facePosition(position)
 	end)
 end
 
--- serverHit/swingReal sao definidos na secao 5 (dependem da lista de
--- mobs); aqui so declaramos pra poder usar no executeAttack
-local serverHit
+-- swingReal e definido na secao 5.0 (depende do CombatFramework); aqui
+-- so declaramos pra poder usar no executeAttack
 local swingReal
 
 -- Clique do jogo: ClickButton1 e o que os hubs de Blox Fruits usam
@@ -556,8 +529,6 @@ local function executeAttack(method, position)
 		if swingReal then
 			swingReal()
 		end
-	elseif label == "RegisterHit" then
-		serverHit(Config.Farm.AuraRadius)
 	elseif label == "CommF Attack" then
 		invoke("Attack")
 	elseif label == "Tool:Activate" then
@@ -759,7 +730,7 @@ end
 -- Teste de ataque: dispara cada metodo e ve se a vida do mob cai.
 -- Assim o hub descobre sozinho o que funciona no seu executor.
 -- ---------------------------------------------------------------
-local ATTACK_METHODS = { "CombatFramework", "RegisterHit", "ClickButton1", "Tool:Activate", "CommF Attack", "Mouse1click" }
+local ATTACK_METHODS = { "CombatFramework", "ClickButton1", "Tool:Activate", "CommF Attack", "Mouse1click" }
 
 local function testAttackMethod(method, mob)
 	mob = mob or nearestMob(Config.Farm.Radius)
@@ -1018,64 +989,13 @@ local function nearestFruit()
 end
 
 --=====================================================================
--- 5. COMBATE / KILL AURA DE SERVIDOR
+-- 5. COMBATE (M1 REAL)
 --=====================================================================
--- Tecnica do auto farm Axonic: RE/RegisterAttack registra o golpe e
--- RE/RegisterHit recebe a lista {mob, part} de cada parte de cada mob
--- dentro do raio. O dano e aplicado pelo servidor, entao da pra matar
--- todos os NPCs do mapa sem mover o personagem um stud.
 -- Contadores de diagnostico (visiveis em Utilitarios > Estado do hub)
-local dbg = { attacks = 0, parts = 0, reason = "", sweeps = 0, sweepsSent = 0, m1 = 0, hits = 0, swings = 0, lastHit = 0 }
-
--- onlyName pode ser string (nome do mob, aceita "Bandit [12]") ou o
--- proprio Model do mob (usado pelo sweep).
-local function matchesOnly(mob, onlyName)
-	if not onlyName or onlyName == "" then
-		return true
-	end
-	if typeof(onlyName) == "Instance" then
-		return mob.Model == onlyName
-	end
-	if mob.Name == onlyName then
-		return true
-	end
-	return mob.Name:sub(1, #onlyName + 2) == onlyName .. " ["
-end
-
-local function buildHitList(radius, onlyName)
-	local hrp = getHRP()
-	if not hrp then
-		return nil, {}
-	end
-	-- o servidor valida a distancia de cada hit: passar disso e desperdicar
-	local limit = math.min(radius or Config.Farm.AuraRadius, Config.Farm.AuraRange)
-	local hits, primary, closest = {}, nil, math.huge
-	for _, mob in ipairs(collectMobs()) do
-		if mob.Humanoid.Health > 0 and matchesOnly(mob, onlyName) then
-			local distance = (mob.Root.Position - hrp.Position).Magnitude
-			if distance <= limit then
-				if distance < closest then
-					closest = distance
-					primary = mob.Model:FindFirstChild("Head") or mob.Root
-				end
-				if Config.Farm.AuraAllParts then
-					for _, part in ipairs(mob.Model:GetChildren()) do
-						-- limite pra nao estourar o remote com uma lista gigante
-						if part:IsA("BasePart") and #hits < 250 then
-							hits[#hits + 1] = { mob.Model, part }
-						end
-					end
-				else
-					hits[#hits + 1] = { mob.Model, mob.Root }
-				end
-			end
-		end
-	end
-	return primary, hits
-end
+local dbg = { m1 = 0, hits = 0, swings = 0, lastHit = 0, reason = "" }
 
 --=====================================================================
--- 5.0 AURA COM O M1 DO PROPRIO JOGO (dados reais do MK4Dump)
+-- 5.0 M1 REAL DO JOGO (dados reais do MK4Dump)
 --=====================================================================
 -- O que o cliente manda quando voce bate de verdade (dump de 17/11):
 --   Tool.EquipEvent:FireServer(true)
@@ -1083,9 +1003,10 @@ end
 --   Tool.RemoteEvent:FireServer(true) -> (Vector3) -> (false)
 --   ReplicatedStorage.Util.536:FireServer(pacote, id, parte do NPC)
 -- Esse ultimo e o que tira vida, e o pacote muda a cada golpe: nao da
--- pra forjar. Entao a aura nao forja nada: aponta o Mouse do jogo pro
--- NPC (Hit/Target), ativa a melee e deixa o cliente mandar o pacote
--- valido. E o mesmo caminho de um clique manual.
+-- pra forjar. Entao o hub nao forja nada: aponta o Mouse do jogo pro
+-- NPC (Hit/Target), equipa a melee e deixa o cliente mandar o pacote
+-- valido. E o mesmo caminho de um clique manual - agora com o personagem
+-- flutuando em cima da cabeca do NPC (loop do farm, logo abaixo).
 local mouseTarget = nil
 local mouseHookOk = nil
 local hitHookOk = nil
@@ -1130,7 +1051,7 @@ local function installMouseHook()
 	mouseHookOk = ok
 	if not ok and not warnedMouseHook then
 		warnedMouseHook = true
-		notify("Kill Aura", "Executor sem hookmetamethod: aura manda so os remotes.", "alert-triangle", 8)
+		notify("Ataque", "Executor sem hookmetamethod: o M1 vai sem mira automatica.", "alert-triangle", 8)
 	end
 	return ok
 end
@@ -1243,12 +1164,12 @@ local function m1Attack(mob)
 end
 
 -- NPC vivo mais perto dentro de um raio
-local function nearestAuraMob(limit)
+local function nearestLivingMob(limit)
 	local hrp = getHRP()
 	if not hrp then
 		return nil
 	end
-	local best, bestDistance = nil, limit or Config.Farm.AuraRange
+	local best, bestDistance = nil, limit or Config.Farm.HitboxMagnitude or 60
 	for _, mob in ipairs(collectMobs()) do
 		if mob.Humanoid.Health > 0 then
 			local distance = (mob.Root.Position - hrp.Position).Magnitude
@@ -1265,7 +1186,7 @@ end
 local function damageProbe()
 	installMouseHook()
 	installHitHook()
-	local mob = nearestAuraMob(Config.Farm.AuraRadius) or nearestMob(Config.Farm.Radius)
+	local mob = nearestLivingMob(Config.Farm.HitboxMagnitude or 60) or nearestMob(Config.Farm.Radius)
 	if not mob then
 		notify("Motor de dano", "Nenhum NPC vivo por perto. Va ate um mob e teste de novo.", "alert-triangle", 7)
 		return false
@@ -1303,153 +1224,42 @@ local function damageProbe()
 	return dealt > 0
 end
 
--- Retorna ok, partes enviadas, motivo
-serverHit = function(radius, onlyName)
-	if not (REMOTES.RegisterAttack and REMOTES.RegisterHit) then
-		dbg.reason = "sem remotes"
-		return false, 0, dbg.reason
-	end
-	-- sem melee equipada o servidor descarta o hit: equipe antes de atirar
-	if not equippedMelee() then
-		ensureWeapon(true)
-		if not equippedMelee() then
-			dbg.reason = "sem melee"
-			return false, 0, dbg.reason
-		end
-	end
-	local primary, hits = buildHitList(radius or Config.Farm.AuraRadius, onlyName)
-	if not primary or #hits == 0 then
-		dbg.reason = "sem alvo"
-		return true, 0, dbg.reason
-	end
-	fireOn(REMOTES.RegisterAttack, 0.0001)
-	fireOn(REMOTES.RegisterHit, primary, hits)
-	dbg.attacks = dbg.attacks + 1
-	dbg.parts = dbg.parts + #hits
-	dbg.reason = "ok"
-	return true, #hits, "ok"
-end
-
--- Mobs dentro do raio da aura mas fora do alcance aceito pelo servidor:
--- leva o personagem ate cada um por um tick, bate, e volta pro lugar.
-local function sweepFarMobs()
-	local hrp = getHRP()
-	if not hrp then
-		return 0
-	end
-	dbg.sweeps = dbg.sweeps + 1
-	local home = hrp.CFrame
-	local origin = hrp.Position
-	local sent = 0
-	local visited = 0
-	for _, mob in ipairs(collectMobs()) do
-		if visited >= Config.Farm.AuraSweepMax then
-			break
-		end
-		if mob.Humanoid.Health > 0 then
-			local distance = (mob.Root.Position - origin).Magnitude
-			if distance > Config.Farm.AuraRange and distance <= Config.Farm.AuraRadius then
-				visited = visited + 1
-				local current = getHRP()
-				if not current then
-					break
-				end
-				pcall(function()
-					current.CFrame = CFrame.new(mob.Root.Position + Vector3.new(0, 3, 0))
-					-- garante que a validacao de distancia use a posicao nova
-					current.Position = current.CFrame.Position
-				end)
-				-- deixa um frame pro servidor ver a posicao nova antes do golpe
-				RunService.Heartbeat:Wait()
-				if m1Attack(mob) then
-					sent = sent + 1
-				end
-				if Config.Farm.ServerHit then
-					local _, count = serverHit(Config.Farm.AuraRange, mob.Model)
-					sent = sent + (count or 0)
-				end
-			end
-		end
-	end
-	dbg.sweepsSent = dbg.sweepsSent + sent
-	-- volta pro lugar de onde saiu
-	local back = getHRP()
-	if back then
-		pcall(function()
-			back.CFrame = home
-		end)
-	end
-	return sent
-end
-
-local lastSweep = 0
-local lastNoMelee = 0
-local function killAura()
-	installMouseHook()
-	installHitHook()
-	-- so mira no que o golpe do cliente alcanca (hitbox x alcance do servidor)
-	local reach = math.min(Config.Farm.AuraRange, Config.Farm.HitboxMagnitude or 60)
-	local mob = nearestAuraMob(reach)
-	if mob then
-		if not m1Attack(mob) and dbg.reason == "sem melee" and (os.clock() - lastNoMelee) > 20 then
-			lastNoMelee = os.clock()
-			notify("Kill Aura", "Nenhuma melee equipada. Ligue o Auto Equip ou equipe uma espada/estilo.", "alert-triangle", 8)
-		end
-		if Config.Farm.ServerHit then
-			serverHit(Config.Farm.AuraRange, mob.Model)
-		end
-		return
-	end
-	-- Nada dentro do alcance que o servidor aceita: vai ate o NPC, bate e volta
-	if Config.Farm.AuraSweep and (os.clock() - lastSweep) > 0.4 then
-		lastSweep = os.clock()
-		sweepFarMobs()
-		return
-	end
-	-- Ultimo recurso: RegisterHit em tudo que esta no raio
-	if Config.Farm.ServerHit then
-		serverHit(Config.Farm.AuraRadius)
-	end
-end
-
--- Distancia que o personagem fica do mob. O M1 do Blox Fruits nasce na
--- frente do personagem, entao tem que ficar colado: os farms abertos
--- (Axonic, drewodiferente, JojoPujo) usam mob.HumanoidRootPart.CFrame *
--- CFrame.new(0, 0, 3).
-local FARM_STAND = 3
-
--- Cola no mob: se ja esta perto so vira o personagem pro alvo; se esta
--- longe, teleporta pra 3 studs na frente dele. Chamado a cada golpe, entao
--- tambem desfaz o empurrao/knockback que joga o player pra fora do hitbox.
-local function standNextTo(mob)
-	local hrp = getHRP()
-	if not hrp or not mob.Root or not mob.Root.Parent then
+-- Fluxo do farm (confirmado in-game e igual aos scripts que funcionam
+-- hoje): o personagem FLUTUA em cima da cabeca do NPC e bate de la. A
+-- posicao vai por CFrame (replicada pro servidor) e o golpe e o M1 real
+-- do CombatFramework.
+local function mobTopPosition(mob)
+	if not mob or not mob.Model or not mob.Root then
 		return nil
 	end
-	local targetPos = mob.Root.Position
-	local delta = hrp.Position - targetPos
-	local flat = Vector3.new(delta.X, 0, delta.Z)
-	local distance = flat.Magnitude
-	if distance <= 6 and math.abs(delta.Y) < 8 then
-		pcall(function()
-			hrp.CFrame = CFrame.new(hrp.Position, Vector3.new(targetPos.X, hrp.Position.Y, targetPos.Z))
-		end)
+	local head = mob.Model:FindFirstChild("Head")
+	if head and head:IsA("BasePart") then
+		return head.Position
+	end
+	return mob.Root.Position + Vector3.new(0, 3, 0)
+end
+
+-- Flutua acima da cabeca: zera a velocidade (senao a gravity derruba) e
+-- teleporta pro ponto. Chamado a cada golpe, entao tambem desfaz o
+-- knockback que empurra o player pra fora do hitbox.
+local function hoverAboveMob(mob)
+	local hrp = getHRP()
+	local top = mobTopPosition(mob)
+	if not hrp or not top or not mob.Root.Parent then
+		return nil
+	end
+	local distance = (hrp.Position - top).Magnitude
+	if not Config.Farm.TeleportToMob and distance > 12 then
+		-- toggle desligado: so bate se o NPC ja estiver colado
 		return distance
 	end
-	if not Config.Farm.TeleportToMob then
-		-- toggle desligado: so bate se o mob ja estiver no alcance
-		return distance
-	end
-	if flat.Magnitude < 0.1 then
-		flat = Vector3.new(0, 0, 1)
-	end
-	local stand = targetPos + flat.Unit * FARM_STAND
+	local stand = top + Vector3.new(0, Config.Farm.HoverHeight or 3, 0)
 	pcall(function()
 		hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
 		hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
-		hrp.CFrame = CFrame.new(stand, targetPos)
+		hrp.CFrame = CFrame.new(stand)
 	end)
-	return (hrp.Position - targetPos).Magnitude
+	return (hrp.Position - top).Magnitude
 end
 
 -- keepGoing: funcao que decide se o combate continua
@@ -1483,11 +1293,13 @@ local function farmTarget(target, keepGoing)
 			break
 		end
 		ensureWeapon(true)
-		local distance = standNextTo(target)
+		-- 1) flutua em cima da cabeca: teleporta, deixa o servidor ver a
+		-- posicao nova (1 heartbeat) e reafirma o ponto pra nao cair.
+		local distance = hoverAboveMob(target)
+		RunService.Heartbeat:Wait()
+		hoverAboveMob(target)
+		-- 2) golpe real do CombatFramework, mirando a cabeca do NPC
 		m1Attack(target)
-		if Config.Farm.ServerHit then
-			serverHit(Config.Farm.AuraRange, mob)
-		end
 		if Config.Farm.AutoBuso and (os.clock() - lastBuso) > 2 then
 			lastBuso = os.clock()
 			invoke("Buso")
@@ -1528,6 +1340,7 @@ local function farmTarget(target, keepGoing)
 	if not dealtAny and mob.Parent then
 		farmBad[mob] = os.clock()
 	end
+	setMouseTarget(nil)
 end
 
 --=====================================================================
@@ -1952,7 +1765,6 @@ local function startLoop(name, body)
 	end)
 end
 
--- Kill Aura: atinge todos os NPCs do raio sem sair do lugar
 startLoop("noclip", function()
 	if not Config.Misc.Noclip then
 		task.wait(0.5)
@@ -1967,17 +1779,6 @@ startLoop("noclip", function()
 		end
 	end
 	task.wait(0.1)
-end)
-
-startLoop("aura", function()
-	-- Com o farm ligado quem manda no alvo/teleporte e o farm; a aura
-	-- roubava o mouse e teleportava de volta pro lugar, quebrando o farm.
-	if not Config.Farm.KillAura or Config.Farm.Enabled then
-		task.wait(0.3)
-		return
-	end
-	killAura()
-	task.wait(Config.Farm.FastAttack and Config.Farm.AttackDelay or 0.45)
 end)
 
 startLoop("farm", function()
@@ -1998,7 +1799,7 @@ startLoop("farm", function()
 	local filter = Config.Farm.Mode == "Mob especifico" and Config.Farm.Mob or nil
 	local target
 	if quest and Config.Farm.AutoQuest and Config.Farm.Mode ~= "Mob especifico" then
-		-- raio de busca do farm (nao o da aura): o mob da quest fica longe
+		-- raio de busca do farm: o mob da quest pode estar longe
 		target = nearestMob(Config.Farm.Radius, quest.mob)
 	end
 	target = target or nearestMob(Config.Farm.Radius, filter)
@@ -2153,26 +1954,43 @@ startLoop("reroll", function()
 end)
 
 --=====================================================================
--- 11. TEMA VERMELHO / PRETO
+-- 11. TEMA VERMELHO / PRETO (Rayfield Gen 2)
 --=====================================================================
-local MK4_RED = {
-	Name = "MK4 Red",
-	Background = Color3.fromHex("#0b0505"),
-	Accent = Color3.fromHex("#1a0606"),
-	Dialog = Color3.fromHex("#140404"),
-	Outline = Color3.fromHex("#3b0f0f"),
-	Text = Color3.fromHex("#f6e9e9"),
-	Placeholder = Color3.fromHex("#8d6a6a"),
-	Button = Color3.fromHex("#c81e1e"),
-	Icon = Color3.fromHex("#ff4d4d"),
-	Toggle = Color3.fromHex("#e11d1d"),
-	Slider = Color3.fromHex("#ff3b3b"),
+-- Tema proprio do hub: so os tons vermelho/preto do MK4. O que nao for
+-- passado aqui fica no padrao da Rayfield (os strokes sao derivados do
+-- fill quando nao vem no tema).
+local MK4_RED = Color3.fromHex("#c81e1e")
+local MK4_THEME = {
+	WindowColor = ColorSequence.new(Color3.fromHex("#0b0505")),
+	ShadowColor = Color3.fromHex("#000000"),
+	SurfaceStroke = Color3.fromHex("#3b0f0f"),
+	CornerRoundness = UDim.new(0, 10),
+	ElementCornerRadius = UDim.new(0, 8),
+	PillCornerRadius = UDim.new(0, 8),
+	ContentColor = Color3.fromHex("#f6e9e9"),
+	TitlingColor = Color3.fromHex("#ffffff"),
+	ActionColor = Color3.fromHex("#ff4d4d"),
+	ElementTextHoverColor = Color3.fromHex("#ffffff"),
+	ElementStroke = Color3.fromHex("#3b0f0f"),
+	ElementStrokeHover = MK4_RED,
+	ElementGradient = ColorSequence.new(Color3.fromHex("#1a0606")),
+	TabColor = Color3.fromHex("#f6e9e9"),
+	TabBackground = ColorSequence.new(Color3.fromHex("#140404")),
+	TabStroke = ColorSequence.new(Color3.fromHex("#3b0f0f")),
+	AccentColor = MK4_RED,
+	AccentStroke = Color3.fromHex("#ff3b3b"),
+	AccentGlow = 0.35,
+	SliderBackground = Color3.fromHex("#1a0606"),
+	SliderBackgroundHover = Color3.fromHex("#240808"),
+	SliderProgress = ColorSequence.new(Color3.fromHex("#ff3b3b")),
+	SliderHandle = Color3.fromHex("#ff3b3b"),
+	ToggleTrack = Color3.fromHex("#1a0606"),
+	ToggleKnobOff = Color3.fromHex("#8d6a6a"),
+	FieldBackground = Color3.fromHex("#140404"),
+	FieldGlow = MK4_RED,
+	PlaceholderColor = Color3.fromHex("#8d6a6a"),
+	DropdownHighlight = MK4_RED,
 }
-
-pcall(function()
-	WindUI:AddTheme(MK4_RED)
-	WindUI:SetTheme("MK4 Red")
-end)
 
 --=====================================================================
 -- 11.1 ICONE DO HUB
@@ -2258,7 +2076,7 @@ pcall(function()
 	label.Size = UDim2.fromOffset(220, 26)
 	label.BackgroundTransparency = 1
 	label.Font = Enum.Font.GothamBold
-	label.Text = "MK4 HUBX  |  v7"
+	label.Text = "MK4 HUBX  |  BLOX FRUITS GEN"
 	label.TextColor3 = Color3.fromHex("#f6e9e9")
 	label.TextSize = 18
 	label.Parent = gui
@@ -2277,162 +2095,78 @@ pcall(function()
 end)
 
 --=====================================================================
--- 12. INTERFACE
+-- 12. INTERFACE (Rayfield Gen 2)
 --=====================================================================
-local Window = WindUI:CreateWindow({
-	Title = "MK4 Hubx",
-	Icon = "grip",
-	Author = "MK4 | Blox Fruits",
-	Folder = "MK4Hubx",
-	Size = UDim2.fromOffset(660, 540),
-	Theme = "MK4 Red",
-	Transparency = 0.1,
-	SideBarWidth = 185,
-	User = { Enabled = true, Anonymous = true },
-})
-
-if not Window then
-	return warn("[MK4 Hubx] Nao foi possivel criar a janela (outra instancia da WindUI aberta).")
+local windowProps = {
+	name = "MK4 Hubx | Blox Fruits Gen",
+	subtitle = "Sem key  |  auto farm  |  bau  |  frutas",
+	theme = MK4_THEME,
+	sidebarLayout = true,
+	profile = "MK4 Hubx",
+	showName = "MK4 Hubx",
+}
+if ICON_ASSET_ID ~= "" then
+	windowProps.icon = ICON_ASSET_ID
+	windowProps.showIcon = ICON_ASSET_ID
 end
 
-local FarmTab = Window:Tab({ Title = "Farm", Icon = "swords" })
-local EventTab = Window:Tab({ Title = "Events", Icon = "flame" })
-local ChestTab = Window:Tab({ Title = "Bau", Icon = "package" })
-local FruitTab = Window:Tab({ Title = "Frutas", Icon = "apple" })
-local UtilTab = Window:Tab({ Title = "Utilitarios", Icon = "settings" })
+local windowOk, Window = pcall(function()
+	return Rayfield:CreateWindow(windowProps)
+end)
+if not windowOk or not Window then
+	return warn("[MK4 Hubx] Nao foi possivel criar a janela da Rayfield: " .. tostring(Window))
+end
+RF_Window = Window
+
+local FarmTab = Window:CreateTab({ name = "Farm" })
+local EventTab = Window:CreateTab({ name = "Events" })
+local ChestTab = Window:CreateTab({ name = "Bau" })
+local FruitTab = Window:CreateTab({ name = "Frutas" })
+local UtilTab = Window:CreateTab({ name = "Utilitarios" })
 
 -- ---------------------------- FARM ----------------------------
-local FarmSection = FarmTab:Section({ Title = "Auto Farm" })
+FarmTab:CreateSection({ name = "Auto Farm" })
 
-FarmSection:Toggle({
-	Title = "Auto Farm",
-	Desc = "Ataca automaticamente o alvo escolhido",
-	Value = false,
-	Callback = function(state)
+FarmTab:CreateToggle({
+	name = "Auto Farm",
+	description = "Flutua em cima da cabeca do NPC e mata com o M1 real",
+	flag = "AutoFarm",
+	value = false,
+	callback = function(state)
 		Config.Farm.Enabled = state
-		notify("Auto Farm", state and "Ligado" or "Desligado", state and "play" or "pause", 3)
+		notify("Auto Farm", state and "Ligado" or "Desligado", nil, 3)
 	end,
 })
 
-FarmSection:Toggle({
-	Title = "Kill Aura",
-	Desc = "Bate nos NPCs do raio sem sair do lugar (M1 real do jogo)",
-	Value = true,
-	Callback = function(state)
-		Config.Farm.KillAura = state
-		if not state then
-			setMouseTarget(nil)
-		end
+FarmTab:CreateToggle({
+	name = "Flutuar em cima do mob",
+	description = "Teleporta pra cima da cabeca do NPC (fluxo que funciona no Blox)",
+	flag = "HoverAbove",
+	value = true,
+	callback = function(state)
+		Config.Farm.TeleportToMob = state
 	end,
 })
 
-FarmSection:Toggle({
-	Title = "Tambem mandar RegisterHit",
-	Desc = "RE/RegisterAttack + RE/RegisterHit (o jogo novo ignora no M1)",
-	Value = true,
-	Callback = function(state)
-		Config.Farm.ServerHit = state
+FarmTab:CreateSlider({
+	name = "Altura acima da cabeca",
+	description = "Studs acima da cabeca do NPC",
+	flag = "HoverHeight",
+	range = { 1, 10 },
+	increment = 1,
+	value = 3,
+	suffix = " studs",
+	callback = function(value)
+		Config.Farm.HoverHeight = value
 	end,
 })
 
-FarmSection:Toggle({
-	Title = "Todas as partes do mob",
-	Desc = "Registra dano em cada BasePart (mais forte)",
-	Value = true,
-	Callback = function(state)
-		Config.Farm.AuraAllParts = state
-	end,
-})
-
-FarmSection:Slider({
-	Title = "Raio da Kill Aura",
-	Desc = "Raio onde a aura procura NPCs",
-	Step = 25,
-	Value = { Min = 50, Max = 3000, Default = 250 },
-	Callback = function(value)
-		Config.Farm.AuraRadius = value
-	end,
-})
-
-FarmSection:Slider({
-	Title = "Alcance real do hit",
-	Desc = "Distancia que o servidor aceita (Axonic usa 65). Acima disso o hit e ignorado",
-	Step = 5,
-	Value = { Min = 20, Max = 200, Default = 65 },
-	Callback = function(value)
-		Config.Farm.AuraRange = value
-	end,
-})
-
-FarmSection:Toggle({
-	Title = "Alcancar NPCs fora do alcance",
-	Desc = "Vai ate o NPC por 1 tick, bate e volta pro seu lugar",
-	Value = true,
-	Callback = function(state)
-		Config.Farm.AuraSweep = state
-	end,
-})
-
-FarmSection:Button({
-	Title = "Testar dano da Kill Aura",
-	Desc = "Mede o HP do mob mais proximo antes e depois do hit",
-	Callback = function()
-		task.spawn(function()
-			ensureWeapon(true)
-			local hrp = getHRP()
-			if not hrp then
-				return
-			end
-			local target, bestDistance = nil, math.huge
-			for _, mob in ipairs(collectMobs()) do
-				local distance = (mob.Root.Position - hrp.Position).Magnitude
-				if mob.Humanoid.Health > 0 and distance < bestDistance then
-					target, bestDistance = mob, distance
-				end
-			end
-			if not target then
-				notify("Kill Aura", "Nenhum mob vivo encontrado", "alert-triangle", 6)
-				return
-			end
-			local tool = equippedMelee()
-			local before = target.Humanoid.Health
-			local parts, reason = 0, "m1"
-			for _ = 1, 4 do
-				if m1Attack(target) then
-					parts = parts + 1
-				end
-				if Config.Farm.ServerHit then
-					local _, hitParts = serverHit(Config.Farm.AuraRange, target.Model)
-					parts = parts + (hitParts or 0)
-				end
-				task.wait(0.15)
-				if target.Humanoid.Health < before then
-					break
-				end
-			end
-			task.wait(0.6)
-			local after = before
-			pcall(function()
-				after = target.Humanoid.Health
-			end)
-			local dealt = math.max(0, before - after)
-			notify(
-				"Kill Aura",
-				("%s: %.0f -> %.0f (dano %.0f) | %d partes | %s | melee: %s"):format(
-					tostring(target.Name), before, after, dealt, parts or 0, tostring(reason), tool and tool.Name or "nenhuma"
-				),
-				dealt > 0 and "check" or "alert-triangle",
-				10
-			)
-		end)
-	end,
-})
-
-FarmSection:Dropdown({
-	Title = "Modo",
-	Values = { "Mais proximo", "Mob especifico" },
-	Value = "Mais proximo",
-	Callback = function(option)
+FarmTab:CreateDropdown({
+	name = "Modo",
+	flag = "FarmMode",
+	options = { "Mais proximo", "Mob especifico" },
+	value = "Mais proximo",
+	callback = function(option)
 		Config.Farm.Mode = option
 	end,
 })
@@ -2444,20 +2178,20 @@ for _, mob in ipairs(collectMobs()) do
 	end
 end
 
-local mobDropdown
-mobDropdown = FarmSection:Dropdown({
-	Title = "Mob",
-	Desc = "Use 'Atualizar lista' se o mob nao aparecer",
-	Values = mobNames,
-	Value = "Nenhum",
-	Callback = function(option)
+local mobDropdown = FarmTab:CreateDropdown({
+	name = "Mob",
+	description = "Use 'Atualizar lista' se o mob nao aparecer",
+	flag = "FarmMob",
+	options = mobNames,
+	value = "Nenhum",
+	callback = function(option)
 		Config.Farm.Mob = option == "Nenhum" and "" or option
 	end,
 })
 
-FarmSection:Button({
-	Title = "Atualizar lista de mobs",
-	Callback = function()
+FarmTab:CreateButton({
+	name = "Atualizar lista de mobs",
+	callback = function()
 		local names = { "Nenhum" }
 		for _, mob in ipairs(collectMobs()) do
 			if not table.find(names, mob.Name) then
@@ -2467,127 +2201,134 @@ FarmSection:Button({
 		pcall(function()
 			mobDropdown:Refresh(names)
 		end)
-		notify("Mobs", ("%d mobs encontrados"):format(#names - 1), "refresh-cw", 4)
+		notify("Mobs", ("%d mobs encontrados"):format(#names - 1), nil, 4)
 	end,
 })
 
-FarmSection:Slider({
-	Title = "Raio de busca",
-	Step = 10,
-	Value = { Min = 50, Max = 4000, Default = 800 },
-	Callback = function(value)
+FarmTab:CreateSlider({
+	name = "Raio de busca",
+	flag = "FarmRadius",
+	range = { 50, 4000 },
+	increment = 10,
+	value = 800,
+	callback = function(value)
 		Config.Farm.Radius = value
 	end,
 })
 
-FarmSection:Slider({
-	Title = "Velocidade do teleporte",
-	Step = 5,
-	Value = { Min = 20, Max = 400, Default = 130 },
-	Callback = function(value)
+FarmTab:CreateSlider({
+	name = "Velocidade do teleporte",
+	flag = "FarmSpeed",
+	range = { 20, 400 },
+	increment = 5,
+	value = 130,
+	callback = function(value)
 		Config.Farm.Speed = value
 	end,
 })
 
-FarmSection:Slider({
-	Title = "Delay de ataque",
-	Desc = "Menor = mais rapido",
-	Step = 0.01,
-	Value = { Min = 0.05, Max = 1, Default = 0.15 },
-	Callback = function(value)
+FarmTab:CreateSlider({
+	name = "Delay de ataque",
+	description = "Menor = mais rapido",
+	flag = "FarmDelay",
+	range = { 0.05, 1 },
+	increment = 0.01,
+	value = 0.15,
+	callback = function(value)
 		Config.Farm.AttackDelay = value
 	end,
 })
 
-FarmSection:Toggle({
-	Title = "Fast Attack",
-	Value = true,
-	Callback = function(state)
+FarmTab:CreateToggle({
+	name = "Fast Attack",
+	flag = "FastAttack",
+	value = true,
+	callback = function(state)
 		Config.Farm.FastAttack = state
 	end,
 })
 
-FarmSection:Toggle({
-	Title = "Auto Buso Haki",
-	Desc = "Reinvoca o Busoshoku a cada 2s",
-	Value = false,
-	Callback = function(state)
+FarmTab:CreateToggle({
+	name = "Auto Buso Haki",
+	description = "Reinvoca o Busoshoku a cada 2s",
+	flag = "AutoBuso",
+	value = false,
+	callback = function(state)
 		Config.Farm.AutoBuso = state
 	end,
 })
 
-local CombatSection = FarmTab:Section({ Title = "Combate" })
+FarmTab:CreateSection({ name = "Combate" })
 
-CombatSection:Dropdown({
-			Title = "Metodo de ataque",
-		Desc = "Auto = ativa a arma + ClickButton1 (mais confiavel no Blox)",
-		Values = { "Auto (todos)", "CombatFramework", "RegisterHit", "ClickButton1", "CommF Attack", "Tool:Activate", "Mouse1click" },
-	Value = "Auto (todos)",
-	Callback = function(option)
+FarmTab:CreateDropdown({
+	name = "Metodo de ataque",
+	description = "Auto = CombatFramework + ativacao da arma (mais confiavel no Blox)",
+	flag = "AttackMethod",
+	options = { "Auto (todos)", "CombatFramework", "ClickButton1", "CommF Attack", "Tool:Activate", "Mouse1click" },
+	value = "Auto (todos)",
+	callback = function(option)
 		Config.Farm.AttackMethod = option
 	end,
 })
 
-CombatSection:Toggle({
-	Title = "Combat tweak (ataque rapido real)",
-	Desc = "Ajusta o CombatFramework: cooldown 0, increment e hitbox",
-	Value = true,
-	Callback = function(state)
+FarmTab:CreateToggle({
+	name = "Combat tweak (ataque rapido real)",
+	description = "Ajusta o CombatFramework: cooldown 0, increment e hitbox",
+	flag = "CombatTweak",
+	value = true,
+	callback = function(state)
 		Config.Farm.CombatTweak = state
 	end,
 })
 
-CombatSection:Slider({
-	Title = "Increment",
-	Desc = "Quantos hits por ativacao o CombatFramework manda",
-	Step = 1,
-	Value = { Min = 1, Max = 20, Default = 4 },
-	Callback = function(value)
+FarmTab:CreateSlider({
+	name = "Increment",
+	description = "Quantos hits por ativacao o CombatFramework manda",
+	flag = "Increment",
+	range = { 1, 20 },
+	increment = 1,
+	value = 4,
+	callback = function(value)
 		Config.Farm.AttackIncrement = value
 	end,
 })
 
-CombatSection:Slider({
-	Title = "Hitbox",
-	Desc = "Alcance do golpe",
-	Step = 10,
-	Value = { Min = 30, Max = 500, Default = 150 },
-	Callback = function(value)
+FarmTab:CreateSlider({
+	name = "Hitbox",
+	description = "Alcance do golpe",
+	flag = "Hitbox",
+	range = { 30, 500 },
+	increment = 10,
+	value = 150,
+	callback = function(value)
 		Config.Farm.HitboxMagnitude = value
 	end,
 })
 
-CombatSection:Toggle({
-	Title = "Teleportar ate o mob",
-	Desc = "Recomendado: cola no alvo (o M1 so acerta colado)",
-	Value = true,
-	Callback = function(state)
-		Config.Farm.TeleportToMob = state
-	end,
-})
-
-CombatSection:Toggle({
-	Title = "Auto Equip",
-	Desc = "Equipa arma da mochila se nenhuma estiver na mao",
-	Value = true,
-	Callback = function(state)
+FarmTab:CreateToggle({
+	name = "Auto Equip",
+	description = "Equipa arma da mochila se nenhuma estiver na mao",
+	flag = "AutoEquip",
+	value = true,
+	callback = function(state)
 		Config.Farm.AutoEquip = state
 	end,
 })
 
-CombatSection:Toggle({
-	Title = "Detectar ataque automaticamente",
-	Desc = "Testa os metodos e trava no que tira vida do mob",
-	Value = true,
-	Callback = function(state)
+FarmTab:CreateToggle({
+	name = "Detectar ataque automaticamente",
+	description = "Testa os metodos e trava no que tira vida do mob",
+	flag = "AutoDetect",
+	value = true,
+	callback = function(state)
 		Config.Farm.AutoDetect = state
 	end,
 })
 
-CombatSection:Button({
-	Title = "Detectar metodo agora",
-	Desc = "Dispara cada metodo e mede o dano no mob mais proximo",
-	Callback = function()
+FarmTab:CreateButton({
+	name = "Detectar metodo agora",
+	description = "Dispara cada metodo e mede o dano no mob mais proximo",
+	callback = function()
 		Config.Farm.DetectTries = 0
 		task.spawn(function()
 			detectAttackMethod()
@@ -2595,95 +2336,97 @@ CombatSection:Button({
 	end,
 })
 
-CombatSection:Button({
-	Title = "Testar ataque",
-	Desc = "Ataca o mob mais proximo uma vez (conferir no jogo)",
-	Callback = function()
+FarmTab:CreateButton({
+	name = "Testar ataque",
+	description = "Ataca o mob mais proximo uma vez (conferir no jogo)",
+	callback = function()
 		local mob = nearestMob(Config.Farm.Radius)
 		if mob then
 			attack(mob.Root.Position)
-			notify("Combate", "Ataque enviado em " .. mob.Name .. " (metodo: " .. Config.Farm.AttackMethod .. ")", "swords", 4)
+			notify("Combate", "Ataque enviado em " .. mob.Name .. " (metodo: " .. Config.Farm.AttackMethod .. ")", nil, 4)
 		else
-			notify("Combate", "Nenhum mob atacavel no raio", "alert-triangle", 4)
+			notify("Combate", "Nenhum mob atacavel no raio", nil, 4)
 		end
 	end,
 })
 
-CombatSection:Button({
-	Title = "Diagnostico do motor de dano",
-	Desc = "Bate 10x e mostra dano, hits reais e estado do CombatFramework",
-	Callback = function()
+FarmTab:CreateButton({
+	name = "Diagnostico do motor de dano",
+	description = "Bate 10x e mostra dano, hits reais e estado do CombatFramework",
+	callback = function()
 		task.spawn(function()
 			damageProbe()
 		end)
 	end,
 })
 
-local QuestSection = FarmTab:Section({ Title = "Quest" })
+FarmTab:CreateSection({ name = "Quest" })
 
-QuestSection:Toggle({
-	Title = "Auto Quest",
-	Desc = "Mantem a quest sempre iniciada (loop)",
-	Value = false,
-	Callback = function(state)
+FarmTab:CreateToggle({
+	name = "Auto Quest",
+	description = "Mantem a quest sempre iniciada (loop)",
+	flag = "AutoQuest",
+	value = false,
+	callback = function(state)
 		Config.Farm.AutoQuest = state
 	end,
 })
 
-QuestSection:Paragraph({
-	Title = "Quest automatica por nivel",
-	Desc = "Usa a tabela de quests do mar atual (id + index): o hub escolhe pelo seu nivel e mantem sempre ativa.",
+FarmTab:CreateText({
+	name = "Quest automatica por nivel",
+	text = "Usa a tabela de quests do mar atual (id + index): o hub escolhe pelo seu nivel e mantem sempre ativa.",
 })
 
-QuestSection:Button({
-	Title = "Iniciar quest do meu nivel",
-	Desc = "Mostra qual quest foi escolhida",
-	Callback = function()
+FarmTab:CreateButton({
+	name = "Iniciar quest do meu nivel",
+	description = "Mostra qual quest foi escolhida",
+	callback = function()
 		local quest = startQuest()
 		if quest then
-			notify("Quest", ("%s (%s) - nivel %d"):format(quest.mob, quest.id, Config.Farm.QuestLevel), "check", 6)
+			notify("Quest", ("%s (%s) - nivel %d"):format(quest.mob, quest.id, Config.Farm.QuestLevel), nil, 6)
 		else
-			notify("Quest", "Mar nao reconhecido, use o botao manual abaixo", "alert-triangle", 5)
+			notify("Quest", "Mar nao reconhecido, use o botao manual abaixo", nil, 5)
 		end
 	end,
 })
 
-QuestSection:Button({
-	Title = "Ir para a area da quest",
-	Callback = function()
+FarmTab:CreateButton({
+	name = "Ir para a area da quest",
+	callback = function()
 		task.spawn(function()
 			local quest = questForLevel()
 			if quest then
 				moveTo(quest.position + Vector3.new(0, 3, 0), Config.Farm.Speed)
 			else
-				notify("Quest", "Nenhuma quest encontrada para o seu nivel", "alert-triangle", 5)
+				notify("Quest", "Nenhuma quest encontrada para o seu nivel", nil, 5)
 			end
 		end)
 	end,
 })
 
-QuestSection:Button({
-	Title = "Abandonar quest",
-	Callback = function()
+FarmTab:CreateButton({
+	name = "Abandonar quest",
+	callback = function()
 		invoke("AbandonQuest")
-		notify("Quest", "Quest abandonada", "x", 3)
+		notify("Quest", "Quest abandonada", nil, 3)
 	end,
 })
 
 -- ---------------------------- EVENTS ----------------------------
-local EventSection = EventTab:Section({ Title = "Auto Events" })
-EventSection:Paragraph({
-	Title = "Loop de eventos",
-	Desc = "O hub procura os mobs do evento no mapa e engaja automaticamente enquanto o toggle estiver ligado.",
+EventTab:CreateSection({ name = "Auto Events" })
+EventTab:CreateText({
+	name = "Loop de eventos",
+	text = "O hub procura os mobs do evento no mapa e engaja automaticamente enquanto o toggle estiver ligado.",
 })
 
 for _, id in ipairs({ "SeaBeast", "Elite", "Factory", "CursedShip", "GhostShip", "DoughKing", "Darkbeard", "Kitsune" }) do
 	local data = EVENT_TARGETS[id]
-	EventSection:Toggle({
-		Title = data.label,
-		Desc = "Procurar e atacar automaticamente",
-		Value = false,
-		Callback = function(state)
+	EventTab:CreateToggle({
+		name = data.label,
+		description = "Procurar e atacar automaticamente",
+		flag = "Event" .. id,
+		value = false,
+		callback = function(state)
 			Config.Events[id] = state
 			if state then
 				Config.Farm.EventsEnabled = true
@@ -2692,171 +2435,182 @@ for _, id in ipairs({ "SeaBeast", "Elite", "Factory", "CursedShip", "GhostShip",
 	})
 end
 
-local SummonSection = EventTab:Section({ Title = "Invocar / Iniciar" })
+EventTab:CreateSection({ name = "Invocar / Iniciar" })
 
-SummonSection:Button({
-	Title = "Invocar Darkbeard",
-	Desc = "Precisa do Fist of Darkness",
-	Callback = function()
+EventTab:CreateButton({
+	name = "Invocar Darkbeard",
+	description = "Precisa do Fist of Darkness",
+	callback = function()
 		invoke("Darkbeard", "Summon")
 		fireRemote("Darkbeard")
-		notify("Darkbeard", "Invocacao enviada", "flame", 5)
+		notify("Darkbeard", "Invocacao enviada", nil, 5)
 	end,
 })
 
-SummonSection:Button({
-	Title = "Invocar Dough King",
-	Callback = function()
+EventTab:CreateButton({
+	name = "Invocar Dough King",
+	callback = function()
 		invoke("DoughKing", "Summon")
-		notify("Dough King", "Invocacao enviada", "flame", 5)
+		notify("Dough King", "Invocacao enviada", nil, 5)
 	end,
 })
 
-SummonSection:Button({
-	Title = "Iniciar Factory Raid",
-	Desc = "Precisa da chave da fabrica",
-	Callback = function()
+EventTab:CreateButton({
+	name = "Iniciar Factory Raid",
+	description = "Precisa da chave da fabrica",
+	callback = function()
 		invoke("FactoryRaid", "Start")
 		fireOn(REMOTES.Raids, "Factory")
-		notify("Factory", "Tentativa de inicio enviada", "factory", 5)
+		notify("Factory", "Tentativa de inicio enviada", nil, 5)
 	end,
 })
 
-SummonSection:Button({
-	Title = "Iniciar Raid (Remotes.Raids)",
-	Desc = "Usa o RemoteEvent Raids do jogo",
-	Callback = function()
+EventTab:CreateButton({
+	name = "Iniciar Raid (Remotes.Raids)",
+	description = "Usa o RemoteEvent Raids do jogo",
+	callback = function()
 		local ok = fireOn(REMOTES.Raids)
-		notify("Raids", ok and "Raids:FireServer() enviado" or "Remote Raids nao encontrado", "ship", 5)
+		notify("Raids", ok and "Raids:FireServer() enviado" or "Remote Raids nao encontrado", nil, 5)
 	end,
 })
 
-SummonSection:Button({
-	Title = "Entrar na Cursed Ship",
-	Callback = function()
+EventTab:CreateButton({
+	name = "Entrar na Cursed Ship",
+	callback = function()
 		invoke("CursedShip", "Enter")
-		notify("Cursed Ship", "Tentativa de entrada enviada", "ship", 5)
+		notify("Cursed Ship", "Tentativa de entrada enviada", nil, 5)
 	end,
 })
 
-SummonSection:Button({
-	Title = "Ir para Ghost Ship",
-	Callback = function()
+EventTab:CreateButton({
+	name = "Ir para Ghost Ship",
+	callback = function()
 		invoke("GhostShip", "Enter")
-		notify("Ghost Ship", "Tentativa de entrada enviada", "ship", 5)
+		notify("Ghost Ship", "Tentativa de entrada enviada", nil, 5)
 	end,
 })
 
 -- ---------------------------- BAU ----------------------------
-local ChestSection = ChestTab:Section({ Title = "Auto Bau" })
+ChestTab:CreateSection({ name = "Auto Bau" })
 
-ChestSection:Toggle({
-	Title = "Auto Coletar Baus",
-	Desc = "Loop continuo: voa ate os baus e coleta",
-	Value = false,
-	Callback = function(state)
+ChestTab:CreateToggle({
+	name = "Auto Coletar Baus",
+	description = "Loop continuo: voa ate os baus e coleta",
+	flag = "ChestEnabled",
+	value = false,
+	callback = function(state)
 		Config.Chest.Enabled = state
 		if state then
 			refreshChests(true)
-			notify("Auto Bau", ("Ligado - %d baus no mapa"):format(#chestCache), "package", 4)
+			notify("Auto Bau", ("Ligado - %d baus no mapa"):format(#chestCache), nil, 4)
 		end
 	end,
 })
 
-ChestSection:Toggle({
-	Title = "Usar Remotes.Chest",
-	Desc = "Dispara o remote oficial de bau alem do touch",
-	Value = true,
-	Callback = function(state)
+ChestTab:CreateToggle({
+	name = "Usar Remotes.Chest",
+	description = "Dispara o remote oficial de bau alem do touch",
+	flag = "ChestRemote",
+	value = true,
+	callback = function(state)
 		Config.Chest.UseRemote = state
 	end,
 })
 
-ChestSection:Toggle({
-	Title = "Teleporte instantaneo",
-	Desc = "Recomendado: alcanca baus longe sem cair no caminho",
-	Value = true,
-	Callback = function(state)
+ChestTab:CreateToggle({
+	name = "Teleporte instantaneo",
+	description = "Recomendado: alcanca baus longe sem cair no caminho",
+	flag = "ChestInstant",
+	value = true,
+	callback = function(state)
 		Config.Chest.Instant = state
 	end,
 })
 
-ChestSection:Toggle({
-	Title = "So baús ativos (CanTouch)",
-	Desc = "Ignora baú ja coletado que ainda esta no mapa",
-	Value = true,
-	Callback = function(state)
+ChestTab:CreateToggle({
+	name = "So baus ativos (CanTouch)",
+	description = "Ignora bau ja coletado que ainda esta no mapa",
+	flag = "ChestOnlyActive",
+	value = true,
+	callback = function(state)
 		Config.Chest.OnlyActive = state
 	end,
 })
 
-ChestSection:Dropdown({
-	Title = "Tipo de bau",
-	Desc = "Chest1 Prata / Chest2 Ouro / Chest3 Diamante",
-	Values = { "Todos", "Prata", "Ouro", "Diamante" },
-	Value = "Todos",
-	Callback = function(option)
+ChestTab:CreateDropdown({
+	name = "Tipo de bau",
+	description = "Chest1 Prata / Chest2 Ouro / Chest3 Diamante",
+	flag = "ChestGrade",
+	options = { "Todos", "Prata", "Ouro", "Diamante" },
+	value = "Todos",
+	callback = function(option)
 		Config.Chest.Grade = option
 	end,
 })
 
-ChestSection:Slider({
-	Title = "Raio de busca",
-	Step = 10,
-	Value = { Min = 50, Max = 3000, Default = 500 },
-	Callback = function(value)
+ChestTab:CreateSlider({
+	name = "Raio de busca",
+	flag = "ChestRadius",
+	range = { 50, 3000 },
+	increment = 10,
+	value = 500,
+	callback = function(value)
 		Config.Chest.Radius = value
 	end,
 })
 
-ChestSection:Slider({
-	Title = "Velocidade",
-	Step = 5,
-	Value = { Min = 20, Max = 400, Default = 170 },
-	Callback = function(value)
+ChestTab:CreateSlider({
+	name = "Velocidade",
+	flag = "ChestSpeed",
+	range = { 20, 400 },
+	increment = 5,
+	value = 170,
+	callback = function(value)
 		Config.Chest.Speed = value
 	end,
 })
 
-ChestSection:Slider({
-	Title = "Delay entre baus",
-	Step = 0.05,
-	Value = { Min = 0.05, Max = 2, Default = 0.15 },
-	Callback = function(value)
+ChestTab:CreateSlider({
+	name = "Delay entre baus",
+	flag = "ChestDelay",
+	range = { 0.05, 2 },
+	increment = 0.05,
+	value = 0.15,
+	callback = function(value)
 		Config.Chest.Delay = value
 	end,
 })
 
-ChestSection:Button({
-	Title = "Escanear baus",
-	Callback = function()
+ChestTab:CreateButton({
+	name = "Escanear baus",
+	callback = function()
 		refreshChests(true)
-		notify("Auto Bau", ("%d baus encontrados"):format(#chestCache), "search", 4)
+		notify("Auto Bau", ("%d baus encontrados"):format(#chestCache), nil, 4)
 	end,
 })
 
-ChestSection:Button({
-	Title = "Coletar o mais proximo",
-	Callback = function()
+ChestTab:CreateButton({
+	name = "Coletar o mais proximo",
+	callback = function()
 		task.spawn(function()
 			local chest = nearestChest(Config.Chest.Radius)
 			if chest then
 				collectChest(chest)
 			else
-				notify("Auto Bau", "Nenhum bau no raio configurado", "alert-triangle", 4)
+				notify("Auto Bau", "Nenhum bau no raio configurado", nil, 4)
 			end
 		end)
 	end,
 })
 
-ChestSection:Button({
-	Title = "Testar coleta de bau",
-	Desc = "Mostra o bau encontrado e se ele sumiu depois do touch",
-	Callback = function()
+ChestTab:CreateButton({
+	name = "Testar coleta de bau",
+	description = "Mostra o bau encontrado e se ele sumiu depois do touch",
+	callback = function()
 		refreshChests(true)
 		local chest = nearestChest(Config.Chest.Radius)
 		if not chest then
-			notify("Auto Bau", ("Nenhum bau no raio (%d candidatos no mapa)"):format(#chestCache), "alert-triangle", 6)
+			notify("Auto Bau", ("Nenhum bau no raio (%d candidatos no mapa)"):format(#chestCache), nil, 6)
 			print("[MK4 Hubx] bau: nenhum candidato. cache =", #chestCache)
 			return
 		end
@@ -2868,75 +2622,84 @@ ChestSection:Button({
 			task.wait(0.4)
 			local stillThere = chest.Part.Parent ~= nil
 			print("[MK4 Hubx] bau ainda no mapa depois do touch:", tostring(stillThere))
-			notify("Auto Bau", stillThere and "Bau NAO saiu - veja o console (F9)" or "Bau coletado com sucesso", stillThere and "alert-triangle" or "check", 7)
+			notify("Auto Bau", stillThere and "Bau NAO saiu - veja o console (F9)" or "Bau coletado com sucesso", nil, 7)
 		end)
 	end,
 })
 
 -- ---------------------------- FRUTAS ----------------------------
-local FruitCollect = FruitTab:Section({ Title = "Auto Frutas" })
+FruitTab:CreateSection({ name = "Auto Frutas" })
 
-FruitCollect:Toggle({
-	Title = "Auto Coletar Frutas",
-	Desc = "Loop continuo de coleta",
-	Value = false,
-	Callback = function(state)
+FruitTab:CreateToggle({
+	name = "Auto Coletar Frutas",
+	description = "Loop continuo de coleta",
+	flag = "FruitEnabled",
+	value = false,
+	callback = function(state)
 		Config.Fruit.Enabled = state
 	end,
 })
 
-FruitCollect:Toggle({
-	Title = "Avisar no canto da tela",
-	Value = true,
-	Callback = function(state)
+FruitTab:CreateToggle({
+	name = "Avisar no canto da tela",
+	flag = "FruitNotify",
+	value = true,
+	callback = function(state)
 		Config.Fruit.Notify = state
 	end,
 })
 
-FruitCollect:Slider({
-	Title = "Velocidade",
-	Step = 5,
-	Value = { Min = 20, Max = 400, Default = 140 },
-	Callback = function(value)
+FruitTab:CreateSlider({
+	name = "Velocidade",
+	flag = "FruitSpeed",
+	range = { 20, 400 },
+	increment = 5,
+	value = 140,
+	callback = function(value)
 		Config.Fruit.Speed = value
 	end,
 })
 
-FruitCollect:Button({
-	Title = "Escanear frutas no chao",
-	Callback = function()
+FruitTab:CreateButton({
+	name = "Escanear frutas no chao",
+	callback = function()
 		local fruits = scanFruits()
-		notify("Frutas", ("%d frutas no chao"):format(#fruits), "apple", 4)
+		notify("Frutas", ("%d frutas no chao"):format(#fruits), nil, 4)
 	end,
 })
 
-local RollSection = FruitTab:Section({ Title = "Rolar / Comprar Frutas" })
+FruitTab:CreateSection({ name = "Rolar / Comprar Frutas" })
 
-RollSection:Toggle({
-	Title = "Auto Rolar Frutas (Cousin)",
-	Desc = "Loop de compra ate achar uma fruta desejada",
-	Value = false,
-	Callback = function(state)
+FruitTab:CreateToggle({
+	name = "Auto Rolar Frutas (Cousin)",
+	description = "Loop de compra ate achar uma fruta desejada",
+	flag = "RollEnabled",
+	value = false,
+	callback = function(state)
 		Config.Roll.Enabled = state
 		if state then
-			notify("Rolagem", "Ligado - comprando frutas aleatorias", "dice-5", 4)
+			notify("Rolagem", "Ligado - comprando frutas aleatorias", nil, 4)
 		end
 	end,
 })
 
-RollSection:Slider({
-	Title = "Beli minimo",
-	Step = 50000,
-	Value = { Min = 0, Max = 50000000, Default = 1000000 },
-	Callback = function(value)
+FruitTab:CreateSlider({
+	name = "Beli minimo",
+	flag = "RollMinBeli",
+	range = { 0, 50000000 },
+	increment = 50000,
+	value = 1000000,
+	callback = function(value)
 		Config.Roll.MinBeli = value
 	end,
 })
 
-RollSection:Dropdown({
-	Title = "Frutas desejadas",
-	Desc = "Para quando encontrar uma dessas",
-	Values = {
+FruitTab:CreateDropdown({
+	name = "Frutas desejadas",
+	description = "Para quando encontrar uma dessas",
+	flag = "RollWanted",
+	multiSelect = true,
+	options = {
 		"Kitsune",
 		"Leopard",
 		"Dough",
@@ -2953,9 +2716,8 @@ RollSection:Dropdown({
 		"Portal",
 		"Rumble",
 	},
-	Multi = true,
-	Value = {},
-	Callback = function(option)
+	value = {},
+	callback = function(option)
 		Config.Roll.Wanted = {}
 		if type(option) == "table" then
 			for _, name in ipairs(option) do
@@ -2967,38 +2729,38 @@ RollSection:Dropdown({
 	end,
 })
 
-RollSection:Button({
-	Title = "Comprar 1 fruta aleatoria agora",
-	Callback = function()
-		-- usa GetFruitData pra tentar mostrar info da fruta do vendedor
+FruitTab:CreateButton({
+	name = "Comprar 1 fruta aleatoria agora",
+	callback = function()
 		pcall(function()
 			invokeOn(REMOTES.GetFruitData, "Cousin")
 		end)
 		local fruit = buyRandomFruit()
-		notify("Rolagem", fruit and ("Saiu: " .. fruit) or "Compra nao concluida (Beli insuficiente?)", "dice-5", 5)
+		notify("Rolagem", fruit and ("Saiu: " .. fruit) or "Compra nao concluida (Beli insuficiente?)", nil, 5)
 	end,
 })
 
-RollSection:Toggle({
-	Title = "Auto Reroll (Blackbeard)",
-	Desc = "Precisa do reward do Blackbeard liberado",
-	Value = false,
-	Callback = function(state)
+FruitTab:CreateToggle({
+	name = "Auto Reroll (Blackbeard)",
+	description = "Precisa do reward do Blackbeard liberado",
+	flag = "RollReroll",
+	value = false,
+	callback = function(state)
 		Config.Roll.Reroll = state
 	end,
 })
 
-RollSection:Button({
-	Title = "Testar SpinGacha",
-	Desc = "Dispara RE/SpinGacha (experimental)",
-	Callback = function()
+FruitTab:CreateButton({
+	name = "Testar SpinGacha",
+	description = "Dispara RE/SpinGacha (experimental)",
+	callback = function()
 		local ok = fireOn(REMOTES.SpinGacha)
-		notify("SpinGacha", ok and "Evento enviado" or "SpinGacha nao encontrado", "dice-5", 5)
+		notify("SpinGacha", ok and "Evento enviado" or "SpinGacha nao encontrado", nil, 5)
 	end,
 })
 
 -- ---------------------------- UTILITARIOS ----------------------------
-local UtilSection = UtilTab:Section({ Title = "Teleporte" })
+UtilTab:CreateSection({ name = "Teleporte" })
 
 local function playerNames()
 	local names = {}
@@ -3014,55 +2776,55 @@ local function playerNames()
 end
 
 local targetPlayer = "Nenhum"
-local playerDropdown
-playerDropdown = UtilSection:Dropdown({
-	Title = "Jogador",
-	Values = playerNames(),
-	Value = "Nenhum",
-	Callback = function(option)
+local playerDropdown = UtilTab:CreateDropdown({
+	name = "Jogador",
+	flag = "TargetPlayer",
+	options = playerNames(),
+	value = "Nenhum",
+	callback = function(option)
 		targetPlayer = option
 	end,
 })
 
-UtilSection:Button({
-	Title = "Atualizar jogadores",
-	Callback = function()
+UtilTab:CreateButton({
+	name = "Atualizar jogadores",
+	callback = function()
 		pcall(function()
 			playerDropdown:Refresh(playerNames())
 		end)
 	end,
 })
 
-UtilSection:Button({
-	Title = "Teleportar para o jogador",
-	Callback = function()
+UtilTab:CreateButton({
+	name = "Teleportar para o jogador",
+	callback = function()
 		local player = Players:FindFirstChild(targetPlayer)
 		local hrp = getHRP()
 		if player and player.Character and player.Character:FindFirstChild("HumanoidRootPart") and hrp then
 			hrp.CFrame = player.Character.HumanoidRootPart.CFrame * CFrame.new(0, 3, 5)
 		else
-			notify("Teleporte", "Jogador invalido", "alert-triangle", 4)
+			notify("Teleporte", "Jogador invalido", nil, 4)
 		end
 	end,
 })
 
-UtilSection:Button({
-	Title = "Ir para o mob mais proximo",
-	Callback = function()
+UtilTab:CreateButton({
+	name = "Ir para o mob mais proximo",
+	callback = function()
 		task.spawn(function()
 			local mob = nearestMob(Config.Farm.Radius)
 			if mob then
 				moveTo(mob.Root.Position + Vector3.new(0, 3, 0), Config.Farm.Speed)
 			else
-				notify("Teleporte", "Nenhum mob no raio", "alert-triangle", 4)
+				notify("Teleporte", "Nenhum mob no raio", nil, 4)
 			end
 		end)
 	end,
 })
 
-UtilSection:Button({
-	Title = "Voltar ao spawn",
-	Callback = function()
+UtilTab:CreateButton({
+	name = "Voltar ao spawn",
+	callback = function()
 		local spawn = Workspace:FindFirstChildOfClass("SpawnLocation")
 		local hrp = getHRP()
 		if spawn and hrp then
@@ -3071,97 +2833,92 @@ UtilSection:Button({
 	end,
 })
 
-local ServerSection = UtilTab:Section({ Title = "Servidor" })
+UtilTab:CreateSection({ name = "Servidor" })
 
-ServerSection:Button({
-	Title = "Server Hop",
-	Callback = serverHop,
+UtilTab:CreateButton({
+	name = "Server Hop",
+	callback = serverHop,
 })
 
-ServerSection:Button({
-	Title = "Reconectar",
-	Desc = "Usa Remotes.DoRejoin quando disponivel",
-	Callback = rejoin,
+UtilTab:CreateButton({
+	name = "Reconectar",
+	description = "Usa Remotes.DoRejoin quando disponivel",
+	callback = rejoin,
 })
 
-ServerSection:Toggle({
-	Title = "Anti-AFK",
-	Value = true,
-	Callback = function(state)
+UtilTab:CreateToggle({
+	name = "Anti-AFK",
+	flag = "AntiAfk",
+	value = true,
+	callback = function(state)
 		Config.Misc.AntiAfk = state
 		applyAntiAfk()
 	end,
 })
 
-ServerSection:Toggle({
-	Title = "Noclip",
-	Desc = "Atravessa paredes (util pra chegar em baús/quests)",
-	Value = false,
-	Callback = function(state)
+UtilTab:CreateToggle({
+	name = "Noclip",
+	description = "Atravessa paredes (util pra chegar em baus/quests)",
+	flag = "Noclip",
+	value = false,
+	callback = function(state)
 		Config.Misc.Noclip = state
 	end,
 })
 
-ServerSection:Button({
-	Title = "Entrar no time Piratas",
-	Desc = "CommF_:InvokeServer(\"SetTeam\", \"Pirates\")",
-	Callback = function()
+UtilTab:CreateButton({
+	name = "Entrar no time Piratas",
+	description = "CommF_:InvokeServer(\"SetTeam\", \"Pirates\")",
+	callback = function()
 		invoke("SetTeam", "Pirates")
-		notify("Time", "SetTeam Pirates enviado", "flag", 4)
+		notify("Time", "SetTeam Pirates enviado", nil, 4)
 	end,
 })
 
-local ThemeSection = UtilTab:Section({ Title = "Tema" })
+UtilTab:CreateSection({ name = "Tema" })
 
-local themeNames = { "MK4 Red" }
-pcall(function()
-	for name in pairs(WindUI:GetThemes()) do
-		if not table.find(themeNames, name) then
-			themeNames[#themeNames + 1] = name
-		end
-	end
-end)
-
-local AboutSection = UtilTab:Section({ Title = "MK4 Hubx" })
-
-AboutSection:Paragraph({
-	Title = "MK4 Hubx | Blox Fruits",
-	Desc = "Sem key. Kill aura e auto farm usam o golpe real do CombatFramework: o farm cola no mob e bate ate a vida cair. Arte do icone: assets/mk4-icon.png no repositorio.",
-})
-
-ThemeSection:Dropdown({
-	Title = "Tema",
-	Desc = "MK4 Red = vermelho / preto",
-	Values = themeNames,
-	Value = "MK4 Red",
-	Callback = function(option)
+UtilTab:CreateDropdown({
+	name = "Tema",
+	description = "MK4 Red = vermelho / preto",
+	flag = "UiTheme",
+	options = { "MK4 Red", "Default", "Cobalt", "Ember", "Amethyst", "Frost", "Rose" },
+	value = "MK4 Red",
+	callback = function(option)
 		pcall(function()
-			Window:SetTheme(option)
+			Window:ChangeTheme(option == "MK4 Red" and MK4_THEME or option:lower())
 		end)
 	end,
 })
 
-local DebugSection = UtilTab:Section({ Title = "Debug / Remote Spy" })
+UtilTab:CreateSection({ name = "MK4 Hubx | Blox Fruits Gen" })
 
-DebugSection:Toggle({
-	Title = "Remote Spy",
-	Desc = "Printa os remotes usados no console (F9)",
-	Value = false,
-	Callback = function(state)
+UtilTab:CreateText({
+	name = "MK4 Hubx | Blox Fruits Gen",
+	text = "Sem key. Interface Rayfield Gen 2 com tema vermelho/preto e icone proprio. O auto farm flutua em cima da cabeca do NPC e bate com o M1 real do CombatFramework (kill aura removida: o Blox tem anti-cheat pra ela). Arte do icone: assets/mk4-icon.png no repositorio.",
+})
+
+UtilTab:CreateSection({ name = "Debug / Remote Spy" })
+
+UtilTab:CreateToggle({
+	name = "Remote Spy",
+	description = "Printa os remotes usados no console (F9)",
+	flag = "RemoteSpy",
+	value = false,
+	callback = function(state)
 		if state and not installRemoteSpy() then
 			return
 		end
 		spyEnabled = state
 		if state then
-			notify("Remote Spy", "Ligado - veja o console (F9)", "terminal", 5)
+			notify("Remote Spy", "Ligado - veja o console (F9)", nil, 5)
 		end
 	end,
 })
 
-DebugSection:Button({
-	Title = "Remotes detectados",
-	Desc = "Lista o que o dump confirmou e o que existe agora",
-	Callback = function()
+UtilTab:CreateButton({
+	name = "Remotes detectados",
+	description = "Lista o que o dump confirmou e o que existe agora",
+	callback = function()
 		for name, remote in pairs(REMOTES) do
 			print(("[MK4 Hubx] %s: %s"):format(name, remote and tostring(remote:GetFullName()) or "AUSENTE"))
 		end
@@ -3170,49 +2927,44 @@ DebugSection:Button({
 				print(("[MK4 Hubx] loop %s: %d erros"):format(name, count))
 			end
 		end
-		notify("MK4 Hubx", "Lista impressa no console (F9)", "terminal", 4)
+		notify("MK4 Hubx", "Lista impressa no console (F9)", nil, 4)
 	end,
 })
 
-DebugSection:Button({
-	Title = "Diagnostico de combate",
-	Desc = "Mostra arma equipada e se o CombatFramework foi achado",
-	Callback = function()
+UtilTab:CreateButton({
+	name = "Diagnostico de combate",
+	description = "Mostra arma equipada e se o CombatFramework foi achado",
+	callback = function()
 		local tool = getWeapon()
 		print("[MK4 Hubx] arma equipada:", tool and tool.Name or "NENHUMA")
 		print("[MK4 Hubx] CombatFramework:", getCombatController() and "OK (tweak ativo)" or "NAO ENCONTRADO")
 		print("[MK4 Hubx] metodo de ataque:", Config.Farm.AttackMethod, "verificado:", tostring(Config.Farm.Verified))
 		print("[MK4 Hubx] executor tem getreg/getfenv:", tostring(getreg ~= nil), tostring(getfenv ~= nil))
 		print("[MK4 Hubx] mobs atacaveis no mapa:", #collectMobs(true))
-		notify("MK4 Hubx", "Diagnostico impresso no console (F9)", "terminal", 5)
+		notify("MK4 Hubx", "Diagnostico impresso no console (F9)", nil, 5)
 	end,
 })
 
-DebugSection:Button({
-	Title = "Estado do hub",
-	Callback = function()
-		print("[MK4 Hubx] Farm:", Config.Farm.Enabled, "Aura:", Config.Farm.KillAura, "RegisterHit:", Config.Farm.ServerHit)
+UtilTab:CreateButton({
+	name = "Estado do hub",
+	callback = function()
+		print("[MK4 Hubx] Farm:", Config.Farm.Enabled, "| flutuar:", Config.Farm.TeleportToMob, "| altura:", Config.Farm.HoverHeight)
 		local tool = equippedMelee()
 		print("[MK4 Hubx] melee equipada:", tool and tool.Name or "NENHUMA (dano nao aplica)")
-		print("[MK4 Hubx] Raio da aura:", Config.Farm.AuraRadius, "alcance do hit:", Config.Farm.AuraRange)
-		print("[MK4 Hubx] remotes:", REMOTES.RegisterAttack ~= nil, REMOTES.RegisterHit ~= nil)
-		local sentOk, sentParts, sentReason = serverHit(Config.Farm.AuraRadius)
-		print("[MK4 Hubx] envio:", tostring(sentOk), sentParts, sentReason)
-		print("[MK4 Hubx] aura -> m1:", dbg.m1, "registerHit:", dbg.attacks, "partes:", dbg.parts, "motivo:", dbg.reason)
-		print("[MK4 Hubx] golpes no CombatFramework:", dbg.swings, "| hits reais do cliente:", dbg.hits)
-		print("[MK4 Hubx] farm -> alvo:", dbg.lastTarget or "nenhum", "| teleportar:", Config.Farm.TeleportToMob, "| raio de busca:", Config.Farm.Radius)
-		print("[MK4 Hubx] mouse hook (aura m1):", tostring(mouseHookOk), "| hit hook:", tostring(hitHookOk))
-		print("[MK4 Hubx] sweep -> rodadas:", dbg.sweeps, "partes:", dbg.sweepsSent)
+		print("[MK4 Hubx] raio de busca:", Config.Farm.Radius, "| hitbox:", Config.Farm.HitboxMagnitude)
+		print("[MK4 Hubx] m1:", dbg.m1, "| golpes no CombatFramework:", dbg.swings, "| hits reais do cliente:", dbg.hits)
+		print("[MK4 Hubx] farm -> alvo:", dbg.lastTarget or "nenhum")
+		print("[MK4 Hubx] mouse hook:", tostring(mouseHookOk), "| hit hook:", tostring(hitHookOk))
 		print("[MK4 Hubx] Bau:", Config.Chest.Enabled, "Frutas:", Config.Fruit.Enabled, "Roll:", Config.Roll.Enabled)
 		print("[MK4 Hubx] Beli:", getBeli())
-		notify("MK4 Hubx", "Estado impresso no console (F9)", "terminal", 4)
+		notify("MK4 Hubx", "Estado impresso no console (F9)", nil, 4)
 	end,
 })
 
-DebugSection:Button({
-	Title = "Descarregar hub",
-	Desc = "Para todos os loops e fecha a interface",
-	Callback = function()
+UtilTab:CreateButton({
+	name = "Descarregar hub",
+	description = "Para todos os loops e fecha a interface",
+	callback = function()
 		for name in pairs(Loops) do
 			Loops[name] = nil
 		end
@@ -3230,7 +2982,7 @@ DebugSection:Button({
 			end)
 		end
 		pcall(function()
-			Window:Destroy()
+			Window:Unload()
 		end)
 		print("[MK4 Hubx] Hub descarregado.")
 	end,
@@ -3239,4 +2991,4 @@ DebugSection:Button({
 --=====================================================================
 -- 13. START
 --=====================================================================
-notify("MK4 Hubx", "v2 carregado - tema vermelho, magnet e loops ativos", "check-check", 6)
+notify("MK4 Hubx | Blox Fruits Gen", "carregado - Rayfield Gen 2, tema vermelho e farm flutuando", nil, 6)
