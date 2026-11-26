@@ -130,6 +130,13 @@ local Config = {
 		QuestIndex = 1,
 		QuestLevel = 1,
 		AutoBuso = false,
+		-- Anti kill: vida abaixo de AntiKillPercent (%) -> o farm larga o
+		-- alvo, sobe/afasta AntiKillDistance studs e so volta depois de
+		-- AntiKillCooldown segundos.
+		AntiKill = true,
+		AntiKillPercent = 20,
+		AntiKillDistance = 20,
+		AntiKillCooldown = 10,
 	},
 	Chest = {
 		Enabled = false,
@@ -997,7 +1004,7 @@ end
 -- 5. COMBATE (M1 REAL)
 --=====================================================================
 -- Contadores de diagnostico (visiveis em Utilitarios > Estado do hub)
-local dbg = { m1 = 0, hits = 0, swings = 0, lastHit = 0, reason = "" }
+local dbg = { m1 = 0, hits = 0, swings = 0, lastHit = 0, reason = "", clicks = 0, antiKill = "parado" }
 
 --=====================================================================
 -- 5.0 M1 REAL DO JOGO (dados reais do MK4Dump)
@@ -1359,32 +1366,131 @@ local function glideToPosition(goal, speed)
 	return false
 end
 
--- Garante o golpe automatico: usa o M1 do CombatFramework (m1Attack) e, se
--- o contador de golpes nao subir, cai pro caminho de input na mesma hora
--- (clique virtual + Tool:Activate). Sem isso, executor onde o
--- CombatFramework nao responde deixava o personagem em cima do NPC sem
--- bater nenhuma vez.
+-- Golpe por CLIQUE: cada volta mira a cabeca do NPC, vira o personagem
+-- pra ela e clica na tela (VirtualUser:ClickButton1), que e o caminho que
+-- faz o M1 do Blox nascer no servidor. Tool:Activate e o
+-- controller:attack() entram so como reforco do mesmo clique, pra nenhum
+-- executor ficar sem bater. O loop do farm chama isso sem parar ate o mob
+-- morrer.
+local function clickAttack(target)
+	local part = target and target.Model and (target.Model:FindFirstChild("Head") or target.Root)
+	if part then
+		setMouseTarget(part)
+		-- o hitbox do M1 nasce na frente do personagem: virar e obrigatorio
+		facePosition(part.Position)
+	end
+	local tool = equippedMelee() or ensureWeapon(true)
+	dbg.clicks = dbg.clicks + 1
+	virtualClick()
+	if tool then
+		pcall(function()
+			tool:Activate()
+		end)
+	end
+	pcall(function()
+		local controller = getCombatController()
+		if controller and controller.attack then
+			controller:attack()
+		end
+	end)
+	boostCombat()
+	dbg.reason = "clique (loop)"
+end
+
 local function forceSwing(target)
-	local before = dbg.swings
-	m1Attack(target)
-	if dbg.swings == before then
-		virtualClick()
-		task.wait(0.03)
-		local tool = equippedMelee() or ensureWeapon(true)
-		if tool then
-			pcall(function()
-				tool:Activate()
-			end)
+	clickAttack(target)
+end
+
+--=====================================================================
+-- 5.2 ANTI KILL
+--=====================================================================
+-- Vida baixa = o farm larga o alvo, sobe e afasta pelo menos
+-- AntiKillDistance studs (minimo 20) e fica parado no ar por
+-- AntiKillCooldown segundos (minimo 10) antes de voltar. Segurar a posicao
+-- no ar evita cair de volta no meio dos mobs durante a espera.
+local antiKillUntil = 0
+local antiKillBusy = false
+
+local function playerHealth()
+	local _, _, hum = getChar()
+	if not hum then
+		return nil, nil
+	end
+	return hum.Health, hum.MaxHealth
+end
+
+local function lowHealth()
+	if not Config.Farm.AntiKill then
+		return false
+	end
+	local hp, maxHP = playerHealth()
+	if not hp or not maxHP or maxHP <= 0 then
+		return false
+	end
+	return (hp / maxHP * 100) < (Config.Farm.AntiKillPercent or 20)
+end
+
+local function antiKillActive()
+	return antiKillBusy or antiKillUntil > os.clock()
+end
+
+local function runAntiKill(target)
+	if antiKillBusy then
+		-- a fuga anterior ainda esta rodando; se estourou o tempo dela
+		-- (erro no meio), libera pra nao travar o farm pra sempre
+		if antiKillUntil > os.clock() then
+			return
+		end
+		antiKillBusy = false
+	end
+	local _, hrp = getChar()
+	if not hrp then
+		return
+	end
+	antiKillBusy = true
+	setMouseTarget(nil)
+	local away = math.max(Config.Farm.AntiKillDistance or 20, 20)
+	-- direcao horizontal: pra longe do mob (ou pro lado, se nao houver mob)
+	local dir
+	if target and target.Root then
+		local delta = hrp.Position - target.Root.Position
+		dir = Vector3.new(delta.X, 0, delta.Z)
+	end
+	if not dir or dir.Magnitude < 0.5 then
+		dir = Vector3.new(1, 0, 0)
+	end
+	dir = dir.Unit
+	-- sobe away studs e sai away studs de perto: nunca fica a menos de
+	-- 20 studs do alvo
+	local goal = hrp.Position + Vector3.new(0, away, 0) + dir * away
+	local cooldown = math.max(Config.Farm.AntiKillCooldown or 10, 10)
+	antiKillUntil = os.clock() + cooldown + 5
+	dbg.antiKill = "fugindo (vida baixa)"
+	local hp, maxHP = playerHealth()
+	print(("[MK4 Hubx] anti kill: vida %s/%s -> subindo %.0f studs e esperando %.0fs"):format(
+		tostring(math.floor(hp or 0)), tostring(math.floor(maxHP or 0)), away, cooldown
+	))
+	notify("Anti Kill", ("Vida baixa: saindo por %.0fs"):format(cooldown), "shield", cooldown)
+	glideToPosition(goal, Config.Farm.FlySpeed)
+	local holdUntil = os.clock() + cooldown
+	while os.clock() < holdUntil do
+		local _, hrpNow = getChar()
+		if not hrpNow then
+			break
 		end
 		pcall(function()
-			local controller = getCombatController()
-			if controller then
-				controller:attack()
-			end
+			local rot = hrpNow.CFrame - hrpNow.CFrame.Position
+			hrpNow.CFrame = CFrame.new(goal) * rot
+			hrpNow.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+			hrpNow.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
 		end)
-		dbg.reason = "input (CombatFramework nao respondeu)"
+		dbg.antiKill = ("recuperando %.1fs"):format(math.max(0, holdUntil - os.clock()))
+		RunService.Heartbeat:Wait()
 	end
-	boostCombat()
+	dbg.antiKill = "voltando pro farm"
+	antiKillUntil = os.clock() + 0.5
+	antiKillBusy = false
+	print("[MK4 Hubx] anti kill: voltando pro farm")
 end
 
 -- keepGoing: funcao que decide se o combate continua
@@ -1394,6 +1500,10 @@ end
 -- o ponto que tira vida, trava nele e mostra no F9 qual funcionou.
 local function farmTarget(target, keepGoing)
 	if not target then
+		return
+	end
+	-- ainda fugindo por vida baixa: nao encosta no mob
+	if antiKillActive() then
 		return
 	end
 	local mob = target.Model
@@ -1418,6 +1528,11 @@ local function farmTarget(target, keepGoing)
 		if not getChar() then
 			break
 		end
+		-- vida baixa: larga o alvo e sai antes de morrer
+		if lowHealth() then
+			runAntiKill(target)
+			break
+		end
 		ensureWeapon(true)
 		local offset = currentFarmOffset()
 		local top = mobTopPosition(target)
@@ -1438,7 +1553,7 @@ local function farmTarget(target, keepGoing)
 			canAttack = false
 		end
 
-		-- 2) golpe real do CombatFramework, mirando a cabeca do NPC
+		-- 2) clique em loop (forceSwing), mirando a cabeca do NPC
 		if canAttack then
 			forceSwing(target)
 			if Config.Farm.AutoBuso and (os.clock() - lastBuso) > 2 then
@@ -1452,12 +1567,28 @@ local function farmTarget(target, keepGoing)
 		-- isso que deixava o corpo pra tras e o golpe nascendo longe dele.
 		local delay = Config.Farm.FastAttack and math.max(Config.Farm.AttackDelay, 0.05) or 0.45
 		local waitUntil = os.clock() + delay
+		local nextClick = os.clock() + delay * 0.5
+		local fled = false
 		while os.clock() < waitUntil and mob.Parent and mhum.Health > 0 do
+			if lowHealth() then
+				runAntiKill(target)
+				fled = true
+				break
+			end
 			local goal = farmStandPosition(target, currentFarmOffset())
 			if goal then
 				glideToPosition(goal, Config.Farm.FlySpeed)
 			end
+			-- loop de clique: continua batendo durante a espera, senao o
+			-- dano para entre um ciclo e outro
+			if os.clock() >= nextClick then
+				nextClick = os.clock() + delay
+				clickAttack(target)
+			end
 			RunService.Heartbeat:Wait()
+		end
+		if fled then
+			break
 		end
 
 		-- 4) O HP do mob e a prova do dano; dbg.hits prova que o cliente
@@ -1965,6 +2096,11 @@ startLoop("farm", function()
 		task.wait(0.5)
 		return
 	end
+	-- anti kill: enquanto estiver fugindo/recuperando, nao procura alvo
+	if antiKillActive() then
+		task.wait(0.3)
+		return
+	end
 	-- Descobre sozinho qual metodo de ataque causa dano neste executor
 	if Config.Farm.AutoDetect and not Config.Farm.Verified and (Config.Farm.DetectTries or 0) < 3 then
 		detectAttackMethod()
@@ -2430,6 +2566,57 @@ FarmTab:CreateToggle({
 	value = false,
 	callback = function(state)
 		Config.Farm.AutoBuso = state
+	end,
+})
+
+FarmTab:CreateSection({ name = "Anti Kill" })
+
+FarmTab:CreateToggle({
+	name = "Anti Kill",
+	description = "Vida baixa: sobe/afasta 20+ studs e espera 10s antes de voltar",
+	flag = "AntiKill",
+	value = true,
+	callback = function(state)
+		Config.Farm.AntiKill = state
+	end,
+})
+
+FarmTab:CreateSlider({
+	name = "Vida para fugir",
+	description = "Porcentagem da vida maxima que dispara a fuga",
+	flag = "AntiKillPercent",
+	range = { 5, 60 },
+	increment = 1,
+	value = 20,
+	suffix = " %",
+	callback = function(value)
+		Config.Farm.AntiKillPercent = value
+	end,
+})
+
+FarmTab:CreateSlider({
+	name = "Distancia da fuga",
+	description = "Studs que ele sobe e se afasta do mob (minimo 20)",
+	flag = "AntiKillDistance",
+	range = { 20, 120 },
+	increment = 5,
+	value = 20,
+	suffix = " studs",
+	callback = function(value)
+		Config.Farm.AntiKillDistance = value
+	end,
+})
+
+FarmTab:CreateSlider({
+	name = "Espera antes de voltar",
+	description = "Segundos parado no ar antes de voltar pro farm (minimo 10)",
+	flag = "AntiKillCooldown",
+	range = { 10, 60 },
+	increment = 1,
+	value = 10,
+	suffix = " s",
+	callback = function(value)
+		Config.Farm.AntiKillCooldown = value
 	end,
 })
 
@@ -3069,7 +3256,7 @@ UtilTab:CreateSection({ name = "MK4 Hubx | Blox Fruits Gen" })
 
 UtilTab:CreateText({
 	name = "MK4 Hubx | Blox Fruits Gen",
-	text = "Sem key. Interface Rayfield Gen 2 com tema vermelho/preto e icone proprio. O auto farm voa ate em cima da cabeca do NPC e bate com o M1 real do CombatFramework (kill aura removida: o Blox tem anti-cheat pra ela). Se o ponto errar, ele testa alturas e deslocamentos laterais sozinho, trava no que tira vida e mostra no F9 qual funcionou. Arte do icone: assets/mk4-icon.png no repositorio.",
+	text = "Sem key. Interface Rayfield Gen 2 com tema vermelho/preto e icone proprio. O auto farm voa ate em cima da cabeca do NPC e bate clicando em loop (o clique faz o M1 real nascer no servidor; kill aura removida: o Blox tem anti-cheat pra ela). Anti Kill: com a vida abaixo do limite ele sobe e se afasta 20+ studs e espera 10s antes de voltar. Se o ponto errar, ele testa alturas e deslocamentos laterais sozinho, trava no que tira vida e mostra no F9 qual funcionou. Arte do icone: assets/mk4-icon.png no repositorio.",
 })
 
 UtilTab:CreateSection({ name = "Debug / Remote Spy" })
@@ -3132,6 +3319,7 @@ UtilTab:CreateButton({
 		print("[MK4 Hubx] voo:", dbg.fly or "?", "| auto-ajuste:", dbg.tune or "?")
 		print("[MK4 Hubx] ponto que tirou vida:", dbg.win or "nenhum ainda", "| travado:", farmTune.lock and "SIM" or "nao")
 		print("[MK4 Hubx] ultimo golpe saiu por:", dbg.reason ~= "" and dbg.reason or "nenhum ainda", "| dist da cabeca:", dbg.gap and ("%.1f studs"):format(dbg.gap) or "?")
+		print("[MK4 Hubx] cliques dados:", dbg.clicks, "| anti kill:", dbg.antiKill or "?", "(limite:", (Config.Farm.AntiKillPercent or 20) .. "%, distancia:", (Config.Farm.AntiKillDistance or 20) .. " studs, espera:", (Config.Farm.AntiKillCooldown or 10) .. "s)")
 		print("[MK4 Hubx] pontos testados:", (#TUNE_OFFSETS) .. " combinacoes de altura/frente/lado")
 		print("[MK4 Hubx] mouse hook:", tostring(mouseHookOk), "| hit hook:", tostring(hitHookOk))
 		print("[MK4 Hubx] Bau:", Config.Chest.Enabled, "Frutas:", Config.Fruit.Enabled, "Roll:", Config.Roll.Enabled)
