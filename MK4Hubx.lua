@@ -26,6 +26,11 @@
 
    Execucao:
      loadstring(game:HttpGet("SEU_LINK_AQUI"))()
+
+   Mobile: clique de mouse (VirtualUser/mouse1click/LP:GetMouse) e coisa de
+     PC. No celular o golpe sai pela ativacao da arma (tool:Activate), que
+     e o mesmo caminho do botao de ataque da tela, + CombatFramework, com
+     os remotes como reserva. O hub detecta a plataforma sozinho.
 =====================================================================
 ]]
 
@@ -50,9 +55,16 @@ local TweenService = game:GetService("TweenService")
 local VirtualUser = game:GetService("VirtualUser")
 local TeleportService = game:GetService("TeleportService")
 local HttpService = game:GetService("HttpService")
+local UserInputService = game:GetService("UserInputService")
 
 local Workspace = workspace
 local LP = Players.LocalPlayer
+
+-- Celular x PC. No celular nao existe mouse nem teclado: VirtualUser:ClickButton1,
+-- mouse1click, LP:GetMouse() e hook do Mouse nao passam golpe nenhum. O que
+-- funciona no mobile e a ativacao da arma (o botao de ataque da tela faz isso)
+-- e o CombatFramework, que e o mesmo nos dois. O hub escolhe o caminho sozinho.
+local IS_TOUCH = UserInputService.TouchEnabled and not (UserInputService.MouseEnabled and UserInputService.KeyboardEnabled)
 
 local Remotes = ReplicatedStorage:WaitForChild("Remotes", 30)
 local ModulesNet = ReplicatedStorage:FindFirstChild("Modules")
@@ -590,13 +602,47 @@ local function facePosition(position)
 	end)
 end
 
+-- No celular o AutoRotate puxa o personagem pra direcao da camera, entao
+-- alem de girar o HRP a camera tambem olha pro NPC na hora do golpe.
+local function faceCamera(position)
+	if not IS_TOUCH or not position then
+		return
+	end
+	local camera = Workspace.CurrentCamera
+	if not camera then
+		return
+	end
+	pcall(function()
+		local from = camera.CFrame.Position
+		local to = Vector3.new(position.X, position.Y, position.Z)
+		if (to - from).Magnitude > 1 then
+			camera.CFrame = CFrame.lookAt(from, to)
+		end
+	end)
+end
+
 -- swingReal e definido na secao 5.0 (depende do CombatFramework); aqui
 -- so declaramos pra poder usar no executeAttack
 local swingReal
 
--- Clique do jogo: ClickButton1 e o que os hubs de Blox Fruits usam
+-- Clique do jogo no PC: ClickButton1 e o que os hubs de Blox Fruits usam
 -- (Button1Down/Up puro costuma nao passar pelo input do CombatFramework).
+-- No celular nao tem clique de mouse: o toque no botao de ataque ativa a
+-- arma, entao o "clique" do mobile e tool:Activate().
+local function touchClick()
+	local tool = getWeapon()
+	if not tool then
+		return false
+	end
+	return (pcall(function()
+		tool:Activate()
+	end))
+end
+
 local function virtualClick()
+	if IS_TOUCH then
+		return touchClick()
+	end
 	local ok = pcall(function()
 		VirtualUser:CaptureController()
 		VirtualUser:ClickButton1(Vector2.new(0, 0))
@@ -834,7 +880,10 @@ end
 -- Teste de ataque: dispara cada metodo e ve se a vida do mob cai.
 -- Assim o hub descobre sozinho o que funciona no seu executor.
 -- ---------------------------------------------------------------
-local ATTACK_METHODS = { "CombatFramework", "ClickButton1", "Tool:Activate", "CommF Attack", "Mouse1click" }
+-- No celular os caminhos de mouse nem entram no teste automatico.
+local ATTACK_METHODS = IS_TOUCH
+	and { "Tool:Activate", "CombatFramework", "CommF Attack" }
+	or { "CombatFramework", "ClickButton1", "Tool:Activate", "CommF Attack", "Mouse1click" }
 
 local function testAttackMethod(method, mob)
 	mob = mob or nearestMob(Config.Farm.Radius)
@@ -1125,6 +1174,13 @@ local function installMouseHook()
 	if mouseHookOk ~= nil then
 		return mouseHookOk
 	end
+	if IS_TOUCH then
+		-- Celular: nao existe Mouse pra redirecionar, e hookar __index do
+		-- game em celular so pesa/crasha o jogo. A mira aqui vai pela
+		-- rotacao do personagem (facePosition), que e o que o M1 usa.
+		mouseHookOk = false
+		return false
+	end
 	if not hookmetamethod then
 		mouseHookOk = false
 		return false
@@ -1270,6 +1326,13 @@ local function m1Attack(mob)
 	facePosition(part.Position)
 	boostCombat()
 	dbg.m1 = dbg.m1 + 1
+	if IS_TOUCH then
+		-- celular: ativar a arma e o proprio botao de ataque da tela
+		faceCamera(part.Position)
+		pcall(function()
+			tool:Activate()
+		end)
+	end
 	if swingReal() then
 		dbg.reason = "combatframework"
 		return true
@@ -1496,11 +1559,24 @@ local function clickAttack(target)
 		facePosition(part.Position)
 	end
 	dbg.clicks = dbg.clicks + 1
-	-- 1) o clique: e o que o usuario pediu como metodo do loop
-	virtualClick()
-	-- 2) o MESMO golpe pelo CombatFramework do cliente. Sem isso o clique
-	--    pode nao virar dano (o input do executor nao chega no combate) e o
-	--    personagem fica em cima do NPC sem bater.
+	local tool
+	if IS_TOUCH then
+		-- 1) Celular: nao tem mouse. O "clique" daqui e a ativacao da arma,
+		--    que e o mesmo caminho do botao de ataque da tela do jogo.
+		faceCamera(part and part.Position or nil)
+		tool = equippedMelee() or ensureWeapon(true)
+		if tool then
+			pcall(function()
+				tool:Activate()
+			end)
+		end
+	else
+		-- 1) PC: clique de verdade (VirtualUser:ClickButton1)
+		virtualClick()
+	end
+	-- 2) o MESMO golpe pelo CombatFramework do cliente (igual no PC e no
+	--    celular). Sem isso o clique pode nao virar dano e o personagem
+	--    fica em cima do NPC sem bater.
 	local swung = swingReal()
 	if not swung then
 		-- 3) caminho de reserva (input + remotes do proprio dump): e o que
@@ -1508,7 +1584,7 @@ local function clickAttack(target)
 		--    (o mesmo caminho que ja batia antes do clique).
 		comboIndex = (comboIndex % 4) + 1
 		fireOn(REMOTES.RegisterAttack, 0.5, comboIndex)
-		local tool = equippedMelee() or ensureWeapon(true)
+		tool = tool or equippedMelee() or ensureWeapon(true)
 		if tool then
 			local remote = tool:FindFirstChild("RemoteEvent")
 			if remote then
@@ -1522,10 +1598,11 @@ local function clickAttack(target)
 				tool:Activate()
 			end)
 		end
-		dbg.lastPath = "clique + remotes"
+		dbg.lastPath = (IS_TOUCH and "toque + remotes" or "clique + remotes")
 	end
 	boostCombat()
-	dbg.reason = swung and "clique + combatframework (loop)" or "clique (loop)"
+	local input = IS_TOUCH and "toque" or "clique"
+	dbg.reason = swung and (input .. " + combatframework (loop)") or (input .. " (loop)")
 end
 
 local function forceSwing(target)
@@ -2756,9 +2833,11 @@ FarmTab:CreateSection({ name = "Combate" })
 
 FarmTab:CreateDropdown({
 	name = "Metodo de ataque",
-	description = "Auto = CombatFramework + ativacao da arma (mais confiavel no Blox)",
+	description = "Auto = CombatFramework + ativacao da arma. No celular o clique de mouse nao aparece",
 	flag = "AttackMethod",
-	options = { "Auto (todos)", "CombatFramework", "ClickButton1", "CommF Attack", "Tool:Activate", "Mouse1click" },
+	options = IS_TOUCH
+		and { "Auto (todos)", "Tool:Activate", "CombatFramework", "CommF Attack" }
+		or { "Auto (todos)", "CombatFramework", "ClickButton1", "CommF Attack", "Tool:Activate", "Mouse1click" },
 	value = "Auto (todos)",
 	callback = function(option)
 		Config.Farm.AttackMethod = option
@@ -3454,6 +3533,7 @@ UtilTab:CreateButton({
 		print("[MK4 Hubx] cliques dados:", dbg.clicks, "| anti kill:", dbg.antiKill or "?", "(limite:", (Config.Farm.AntiKillPercent or 20) .. "%, distancia:", (Config.Farm.AntiKillDistance or 20) .. " studs, espera:", (Config.Farm.AntiKillCooldown or 10) .. "s)")
 		print("[MK4 Hubx] caminho do golpe:", dbg.lastPath ~= "" and dbg.lastPath or "nenhum", "| erro do golpe:", dbg.swingErr ~= "" and dbg.swingErr or "nenhum")
 		print("[MK4 Hubx] pontos testados:", (#TUNE_OFFSETS) .. " combinacoes de altura/frente/lado")
+		print("[MK4 Hubx] dispositivo:", IS_TOUCH and "celular (toque)" or "PC (mouse/teclado)")
 		print("[MK4 Hubx] mouse hook:", tostring(mouseHookOk), "| hit hook:", tostring(hitHookOk))
 		print("[MK4 Hubx] Bau:", Config.Chest.Enabled, "Frutas:", Config.Fruit.Enabled, "Roll:", Config.Roll.Enabled)
 		print("[MK4 Hubx] Beli:", getBeli())
