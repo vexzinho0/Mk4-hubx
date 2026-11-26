@@ -318,76 +318,168 @@ end
 -- ataque e o CombatFramework (PlayerScripts). Alem de ativar a arma,
 -- mexemos no activeController e mandamos clique virtual.
 local combatController = nil
-local combatLib = nil
 local lastCombatLookup = 0
+local gcScanAt = 0
+
+-- Um controller do CombatFramework tem sempre a funcao attack + os campos do
+-- golpe (increment/hitboxMagnitude/attacking). Sem esse filtro a busca no
+-- getgc acha qualquer tabela com "attack" e o golpe nunca sai.
+local function isController(t)
+	if type(t) ~= "table" then
+		return false
+	end
+	local ok, attack = pcall(function()
+		return t.attack
+	end)
+	if not ok or type(attack) ~= "function" then
+		return false
+	end
+	local okField, hasField = pcall(function()
+		return t.hitboxMagnitude ~= nil or t.increment ~= nil
+			or t.timeToNextAttack ~= nil or t.attacking ~= nil
+	end)
+	return okField and hasField == true
+end
+
+-- Procura o controller no lib do combate e nas tabelas vizinhas (o lib as
+-- vezes guarda o controller em activeController, as vezes num Controller).
+local function findController(root, deep)
+	if type(root) ~= "table" then
+		return nil
+	end
+	local okActive, active = pcall(function()
+		return root.activeController
+	end)
+	if okActive and isController(active) then
+		return active
+	end
+	if isController(root) then
+		return root
+	end
+	if not deep then
+		return nil
+	end
+	local seen = {}
+	local queue = { root }
+	for _ = 1, 80 do
+		if #queue == 0 then
+			break
+		end
+		local item = table.remove(queue, 1)
+		if type(item) == "table" and not seen[item] then
+			seen[item] = true
+			for _, value in pairs(item) do
+				if type(value) == "table" and not seen[value] then
+					local okValue, inner = pcall(function()
+						return value.activeController
+					end)
+					if okValue and isController(inner) then
+						return inner
+					end
+					if isController(value) then
+						return value
+					end
+					queue[#queue + 1] = value
+				end
+			end
+		end
+	end
+	return nil
+end
 
 local function getCombatController()
-	-- O lib do combate guarda o activeController: pegando o lib o controller
-	-- se renova sozinho quando o personagem respawna.
-	if combatLib and combatLib.activeController then
-		return combatLib.activeController
-	end
-	if combatController and combatController.Parent ~= nil then
+	-- so vale se ainda tem a funcao attack: depois do respawn o controller
+	-- antigo fica morto e o farm parava de bater sem avisar
+	if isController(combatController) then
 		return combatController
 	end
-	if (os.clock() - lastCombatLookup) < 5 then
-		return combatController
+	combatController = nil
+	if (os.clock() - lastCombatLookup) < 1 then
+		return nil
 	end
 	lastCombatLookup = os.clock()
-	-- Caminho direto, igual aos scripts abertos que funcionam hoje:
-	-- getupvalues(require(PlayerScripts.CombatFramework))[2].activeController
+	-- 1) Caminho dos hubs abertos:
+	--    getupvalues(require(PlayerScripts.CombatFramework))[2].activeController
 	do
-		local ok, lib = pcall(function()
+		local ok, found = pcall(function()
 			local scripts = LP:FindFirstChild("PlayerScripts")
 			local module = scripts and scripts:FindFirstChild("CombatFramework")
-			module = module or ReplicatedStorage:FindFirstChild("CombatFramework")
+			if not module then
+				module = ReplicatedStorage:FindFirstChild("CombatFramework")
+			end
 			if not module or not module:IsA("ModuleScript") then
 				return nil
 			end
 			local required = require(module)
 			if type(required) == "table" then
-				if required.activeController then
-					return required
-				end
-				for _, value in pairs(required) do
-					if type(value) == "table" and value.activeController then
-						return value
-					end
-				end
+				return findController(required, true)
+			end
+			if type(required) ~= "function" or not debug then
 				return nil
 			end
-			if type(required) ~= "function" or not debug or not debug.getupvalues then
-				return nil
+			-- modulo que devolve funcao: o lib mora nas upvalues
+			local foundUp
+			local index = 1
+			while index <= 30 do
+				local upOk, name, value = pcall(debug.getupvalue, required, index)
+				if not upOk or not name then
+					break
+				end
+				local hit = findController(value, true)
+				if hit then
+					foundUp = hit
+					break
+				end
+				index = index + 1
 			end
-			local list = debug.getupvalues(required)
-			return type(list) == "table" and list[2] or nil
+			return foundUp
 		end)
-		if ok and type(lib) == "table" and lib.activeController then
-			combatLib = lib
-			return lib.activeController
+		if ok and found then
+			combatController = found
+			return found
 		end
 	end
-	if not getreg or not getfenv or not debug or not debug.getupvalues then
-		return nil
-	end
-	local ok, found = pcall(function()
-		for _, fn in pairs(getreg()) do
-			if type(fn) == "function" then
-				local envOk, env = pcall(getfenv, fn)
-				if envOk and type(env) == "table" and env.script and env.script.Name == "CombatFramework" then
-					for _, up in pairs(debug.getupvalues(fn)) do
-						if type(up) == "table" and up.activeController then
-							return up.activeController
+	-- 2) getreg (alguns executores nao tem getfenv/getupvalues)
+	if getreg and getfenv and debug and debug.getupvalues then
+		local ok, found = pcall(function()
+			for _, fn in pairs(getreg()) do
+				if type(fn) == "function" then
+					local envOk, env = pcall(getfenv, fn)
+					if envOk and type(env) == "table" and env.script and env.script.Name == "CombatFramework" then
+						for _, up in pairs(debug.getupvalues(fn)) do
+							local hit = findController(up, true)
+							if hit then
+								return hit
+							end
 						end
 					end
 				end
 			end
+			return nil
+		end)
+		if ok and found then
+			combatController = found
+			return found
 		end
-	end)
-	if ok and found then
-		combatController = found
 	end
-	return combatController
+	-- 3) getgc: varre as tabelas vivas atras do controller. E o que salva
+	--    quando o executor nao deixa dar require no CombatFramework.
+	if getgc and (os.clock() - gcScanAt) > 30 then
+		gcScanAt = os.clock()
+		local ok, found = pcall(function()
+			for _, value in pairs(getgc(true)) do
+				if isController(value) then
+					return value
+				end
+			end
+			return nil
+		end)
+		if ok and found then
+			combatController = found
+			return found
+		end
+	end
+	return nil
 end
 
 local function boostCombat()
@@ -1004,7 +1096,7 @@ end
 -- 5. COMBATE (M1 REAL)
 --=====================================================================
 -- Contadores de diagnostico (visiveis em Utilitarios > Estado do hub)
-local dbg = { m1 = 0, hits = 0, swings = 0, lastHit = 0, reason = "", clicks = 0, antiKill = "parado" }
+local dbg = { m1 = 0, hits = 0, swings = 0, lastHit = 0, reason = "", clicks = 0, antiKill = "parado", lastPath = "", swingErr = "" }
 
 --=====================================================================
 -- 5.0 M1 REAL DO JOGO (dados reais do MK4Dump)
@@ -1072,13 +1164,14 @@ end
 -- gera o pacote de dano que o servidor aceita hoje (Util.<id>):
 --   getupvalues(require(PlayerScripts.CombatFramework))[2].activeController:attack()
 -- Os hubs abertos atuais (FastAttack, Avka24, HarashimaX) batem assim.
-swingReal = function()
-	local controller = getCombatController()
-	if not controller then
-		return false
+-- Zera o cooldown do golpe antes de atacar. Sem isso o controller recusa
+-- o attack() em sequencia (ficava em cima do NPC e nao dava nenhum hit).
+local function prepController(controller)
+	if not isController(controller) then
+		return
 	end
 	pcall(function()
-		controller.timeToNextAttack = -(math.huge ^ math.huge ^ math.huge)
+		controller.timeToNextAttack = 0
 		controller.attacking = false
 		controller.blocking = false
 		controller.focusStart = 0
@@ -1088,11 +1181,34 @@ swingReal = function()
 			controller.humanoid.AutoRotate = true
 		end
 	end)
+end
+
+swingReal = function()
+	local controller = getCombatController()
+	if not controller then
+		dbg.swingErr = "CombatFramework nao achado"
+		return false
+	end
+	prepController(controller)
 	local ok = pcall(function()
 		controller:attack()
 	end)
+	if not ok then
+		-- alguns executores entregam o controller como tabela solta: tenta
+		-- chamar a funcao direto antes de desistir
+		ok = pcall(function()
+			controller.attack(controller)
+		end)
+	end
 	if ok then
 		dbg.swings = dbg.swings + 1
+		dbg.lastPath = "CombatFramework"
+		dbg.swingErr = ""
+	else
+		-- controller morto/inacessivel: limpa o cache pra achar outro
+		dbg.swingErr = "attack() recusado"
+		combatController = nil
+		lastCombatLookup = os.clock()
 	end
 	return ok
 end
@@ -1379,22 +1495,37 @@ local function clickAttack(target)
 		-- o hitbox do M1 nasce na frente do personagem: virar e obrigatorio
 		facePosition(part.Position)
 	end
-	local tool = equippedMelee() or ensureWeapon(true)
 	dbg.clicks = dbg.clicks + 1
+	-- 1) o clique: e o que o usuario pediu como metodo do loop
 	virtualClick()
-	if tool then
-		pcall(function()
-			tool:Activate()
-		end)
-	end
-	pcall(function()
-		local controller = getCombatController()
-		if controller and controller.attack then
-			controller:attack()
+	-- 2) o MESMO golpe pelo CombatFramework do cliente. Sem isso o clique
+	--    pode nao virar dano (o input do executor nao chega no combate) e o
+	--    personagem fica em cima do NPC sem bater.
+	local swung = swingReal()
+	if not swung then
+		-- 3) caminho de reserva (input + remotes do proprio dump): e o que
+		--    funciona quando o executor nao deixa chegar no CombatFramework
+		--    (o mesmo caminho que ja batia antes do clique).
+		comboIndex = (comboIndex % 4) + 1
+		fireOn(REMOTES.RegisterAttack, 0.5, comboIndex)
+		local tool = equippedMelee() or ensureWeapon(true)
+		if tool then
+			local remote = tool:FindFirstChild("RemoteEvent")
+			if remote then
+				fireOn(remote, true)
+				if part then
+					fireOn(remote, part.Position)
+				end
+				fireOn(remote, false)
+			end
+			pcall(function()
+				tool:Activate()
+			end)
 		end
-	end)
+		dbg.lastPath = "clique + remotes"
+	end
 	boostCombat()
-	dbg.reason = "clique (loop)"
+	dbg.reason = swung and "clique + combatframework (loop)" or "clique (loop)"
 end
 
 local function forceSwing(target)
@@ -1575,15 +1706,16 @@ local function farmTarget(target, keepGoing)
 				fled = true
 				break
 			end
-			local goal = farmStandPosition(target, currentFarmOffset())
-			if goal then
-				glideToPosition(goal, Config.Farm.FlySpeed)
-			end
 			-- loop de clique: continua batendo durante a espera, senao o
-			-- dano para entre um ciclo e outro
+			-- dano para entre um ciclo e outro. Vem ANTES do ajuste de voo
+			-- pra nao perder a vez quando o reposicionamento demora.
 			if os.clock() >= nextClick then
 				nextClick = os.clock() + delay
 				clickAttack(target)
+			end
+			local goal = farmStandPosition(target, currentFarmOffset())
+			if goal then
+				glideToPosition(goal, Config.Farm.FlySpeed)
 			end
 			RunService.Heartbeat:Wait()
 		end
@@ -3320,6 +3452,7 @@ UtilTab:CreateButton({
 		print("[MK4 Hubx] ponto que tirou vida:", dbg.win or "nenhum ainda", "| travado:", farmTune.lock and "SIM" or "nao")
 		print("[MK4 Hubx] ultimo golpe saiu por:", dbg.reason ~= "" and dbg.reason or "nenhum ainda", "| dist da cabeca:", dbg.gap and ("%.1f studs"):format(dbg.gap) or "?")
 		print("[MK4 Hubx] cliques dados:", dbg.clicks, "| anti kill:", dbg.antiKill or "?", "(limite:", (Config.Farm.AntiKillPercent or 20) .. "%, distancia:", (Config.Farm.AntiKillDistance or 20) .. " studs, espera:", (Config.Farm.AntiKillCooldown or 10) .. "s)")
+		print("[MK4 Hubx] caminho do golpe:", dbg.lastPath ~= "" and dbg.lastPath or "nenhum", "| erro do golpe:", dbg.swingErr ~= "" and dbg.swingErr or "nenhum")
 		print("[MK4 Hubx] pontos testados:", (#TUNE_OFFSETS) .. " combinacoes de altura/frente/lado")
 		print("[MK4 Hubx] mouse hook:", tostring(mouseHookOk), "| hit hook:", tostring(hitHookOk))
 		print("[MK4 Hubx] Bau:", Config.Chest.Enabled, "Frutas:", Config.Fruit.Enabled, "Roll:", Config.Roll.Enabled)
